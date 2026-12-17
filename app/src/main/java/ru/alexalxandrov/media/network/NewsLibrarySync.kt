@@ -46,7 +46,11 @@ object NewsLibrarySync {
     private val sourcePages = mapOf(
         "tvrain" to listOf("https://tvrain.tv/", "https://tvrain.tv/live/"),
         "currenttime" to listOf("https://www.currenttime.tv/", "https://www.currenttime.tv/rssfeeds", "https://www.currenttime.tv/p/6018.html"),
-        "radiosvoboda" to listOf("https://www.svoboda.org/rssfeeds", "https://www.svoboda.org/"),
+        "radiosvoboda" to listOf(
+            "https://www.svoboda.org/rssfeeds",
+            "https://www.svoboda.org/podcasts",
+            "https://www.svoboda.org/"
+        ),
         "dwru" to listOf("https://amp.dw.com/ru/", "https://www.dw.com/ru/", "https://pepurl.com/p/4wRuE"),
         "rtvi" to listOf("https://rtvi.com/"),
         "belsat" to listOf("https://belsat.eu/ru/")
@@ -54,6 +58,8 @@ object NewsLibrarySync {
 
     // This feed URL is linked by the official Radio Svoboda RSS subscription page.
     private val directFeeds = mapOf(
+        "currenttime" to listOf("https://www.currenttime.tv/api/zgbip_l-vomx-tpe-v_py"),
+        "dwru" to listOf("https://rss.dw.com/xml/rss-ru-rus"),
         "radiosvoboda" to listOf(
             "https://www.svoboda.org/api/z-pqpil-vomx-tper-ipp",
             "https://www.svoboda.org/api/zmrpmyl-vomx-tpeyt_mv",
