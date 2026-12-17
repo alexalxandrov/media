@@ -198,9 +198,9 @@ fun TextFeedScreen(source: StreamSource) {
                         Text(if (downloadingSpeakerModel) "Загружаю модель голосов…" else "Включить определение говорящих")
                     }
                 }
-                if (transcription.speakerModelError != null) {
+                transcription.speakerModelError?.let { speakerError ->
                     Text(
-                        transcription.speakerModelError,
+                        speakerError,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.labelSmall
                     )
