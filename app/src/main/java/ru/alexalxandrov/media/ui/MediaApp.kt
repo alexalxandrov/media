@@ -3,6 +3,8 @@ package ru.alexalxandrov.media.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -80,9 +82,12 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                 navigationIcon = {
                     if (selectedChannel != null || playerSource != null || textSource != null) {
                         IconButton(onClick = {
-                            playerSource = null
-                            textSource = null
-                            if (selectedChannel != null && tab == AppTab.LIVE) selectedChannel = null
+                            if (playerSource != null || textSource != null) {
+                                playerSource = null
+                                textSource = null
+                            } else {
+                                selectedChannel = null
+                            }
                         }) {
                             Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
                         }
@@ -288,6 +293,23 @@ private fun ChannelDetailScreen(
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
                 items(sources, key = { it.id }) { source ->
                     SourceCard(
+                        modifier = Modifier.pointerInput(source.id) {
+                            var dragDistance = 0f
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragDistance = 0f },
+                                onDragEnd = { dragDistance = 0f }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragDistance += dragAmount.y
+                                if (dragDistance > 72f) {
+                                    onMove(source, 1)
+                                    dragDistance = 0f
+                                } else if (dragDistance < -72f) {
+                                    onMove(source, -1)
+                                    dragDistance = 0f
+                                }
+                            }
+                        },
                         source = source,
                         onToggle = { onToggle(source, it) },
                         onProbe = { onProbe(source) },
@@ -328,6 +350,7 @@ private fun ChannelDetailScreen(
 @Composable
 private fun SourceCard(
     source: StreamSource,
+    modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit,
     onProbe: () -> Unit,
     onEdit: () -> Unit,
@@ -337,7 +360,7 @@ private fun SourceCard(
     onPlay: () -> Unit,
     onText: () -> Unit
 ) {
-    Card(Modifier.fillMaxWidth()) {
+    Card(modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

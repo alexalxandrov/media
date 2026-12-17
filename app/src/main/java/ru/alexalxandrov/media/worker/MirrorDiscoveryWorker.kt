@@ -16,7 +16,7 @@ class MirrorDiscoveryWorker(
         return try {
             database.allFeeds().filter { it.enabled }.forEach { feed ->
                 val channel = database.channel(feed.channelId) ?: return@forEach
-                discovery.scan(feed, channel).forEach(database::addCandidate)
+                discovery.scan(feed, channel).forEach { candidate -> database.addCandidate(candidate) }
             }
             Result.success()
         } catch (_: Exception) {
