@@ -38,6 +38,7 @@ if [ ! -x "$GRADLE_BIN" ]; then
 
     mkdir -p "$TMP_DIR"
     unzip -q "$ARCHIVE" -d "$TMP_DIR"
+    rm -rf "$GRADLE_HOME"
     mv "$TMP_DIR/gradle-$GRADLE_VERSION" "$GRADLE_HOME"
     rm -rf "$TMP_DIR" "$ARCHIVE"
     trap - EXIT HUP INT TERM
