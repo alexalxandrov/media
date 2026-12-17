@@ -13,9 +13,9 @@
 - Mirror discovery from user-configured RSS, Atom and HTML feeds.
 - Versioned shared catalogue fetched from this repository with a CDN fallback; imported URLs remain review-only candidates.
 - New links are placed in a review queue. The app never silently activates a discovered mirror.
-- Background discovery and shared-catalogue refresh run every 12 hours while Android reports a network connection.
-- ExoPlayer / Media3 playback with fallback to the next enabled source of the same media type; radio uses an audio-only control screen.
-- Text mode polls a configured WebVTT/SRT-compatible endpoint and supports automatic scrolling.
+- Initial discovery is queued on first launch when a network is available; background discovery and shared-catalogue refresh then run every 12 hours.
+- ExoPlayer / Media3 playback with HLS/DASH support and fallback to the next enabled source of the same media type; radio uses an audio-only control screen.
+- Text mode polls a configured WebVTT/SRT-compatible endpoint, merges incremental updates, types new text into the view and supports automatic scrolling.
 - The app uses Android's current system network route. If the user has already enabled a VPN or an Orbot VPN-mode connection, app traffic follows that route.
 
 ## Important boundaries in this first build
@@ -33,14 +33,16 @@ Requirements:
 - JDK 17
 - Android SDK Platform 36
 - Gradle 8.14
-- Android Gradle Plugin 8.13.2
+- Android Gradle Plugin 8.11.1
 - Kotlin 2.2.21
 
-Open the repository root in Android Studio and sync the Gradle project. From a terminal with Gradle 8.13 installed:
+Open the repository root in Android Studio and sync the Gradle project. On macOS/Linux, build from a terminal with:
 
 ```bash
-gradle :app:assembleDebug
+./gradlew :app:assembleDebug
 ```
+
+The repository bootstrap downloads Gradle 8.14 once and verifies its official SHA-256 before running it. JDK 17 and Android SDK Platform 36 are still required.
 
 The debug APK is produced at:
 
