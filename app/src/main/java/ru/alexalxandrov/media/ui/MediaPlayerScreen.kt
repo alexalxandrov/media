@@ -2,7 +2,6 @@ package ru.alexalxandrov.media.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.*
@@ -23,7 +22,6 @@ import ru.alexalxandrov.media.data.StreamSource
 fun MediaPlayerScreen(
     source: StreamSource,
     alternatives: List<StreamSource>,
-    onBack: () -> Unit,
     onFailed: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -63,8 +61,7 @@ fun MediaPlayerScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Назад") }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(activeSource.label, style = MaterialTheme.typography.titleMedium)
                 Text(activeSource.kind.label + " · приоритет " + activeSource.priority, style = MaterialTheme.typography.labelSmall)

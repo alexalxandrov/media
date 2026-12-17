@@ -170,7 +170,6 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     MediaPlayerScreen(
                         source = playerSource!!,
                         alternatives = playbackSources,
-                        onBack = { playerSource = null },
                         onFailed = {
                             scope.launch { snackbar.showSnackbar("Все активные источники этого типа завершились ошибкой") }
                         }
