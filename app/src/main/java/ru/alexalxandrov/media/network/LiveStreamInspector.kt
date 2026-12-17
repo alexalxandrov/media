@@ -37,7 +37,7 @@ object LiveStreamInspector {
 
         var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(address).openConnection() as HttpURLConnection).apply {
+            val activeConnection = (URL(address).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 7_000
                 readTimeout = 7_000
                 requestMethod = "GET"
@@ -46,18 +46,19 @@ object LiveStreamInspector {
                 setRequestProperty("Range", "bytes=0-262143")
                 setRequestProperty("Accept", "*/*")
             }
-            val code = connection.responseCode
+            connection = activeConnection
+            val code = activeConnection.responseCode
             if (code !in 200..299) {
                 return LiveStreamInspection(LiveStreamState.UNKNOWN, "HTTP " + code)
             }
 
-            val contentType = connection.contentType.orEmpty().lowercase()
+            val contentType = activeConnection.contentType.orEmpty().lowercase()
             val hls = path.endsWith(".m3u8") || contentType.contains("mpegurl")
             val dash = path.endsWith(".mpd") || contentType.contains("dash+xml")
 
             when {
                 hls -> {
-                    val body = readLimited(connection, 256 * 1024)
+                    val body = readLimited(activeConnection, 256 * 1024)
                     val normalized = body.replace("\r", "")
                     if (!normalized.trimStart().startsWith("#EXTM3U")) {
                         return LiveStreamInspection(LiveStreamState.UNKNOWN, "Ответ не является HLS-плейлистом")
@@ -81,7 +82,7 @@ object LiveStreamInspector {
                             .firstOrNull { it.isNotBlank() && !it.trim().startsWith("#") }
                         if (variant != null) {
                             val resolved = runCatching {
-                                URI(connection.url.toString()).resolve(variant.trim()).toString()
+                                URI(activeConnection.url.toString()).resolve(variant.trim()).toString()
                             }.getOrNull()
                             if (resolved != null) return inspectUrl(resolved, depth + 1)
                         }
@@ -100,7 +101,7 @@ object LiveStreamInspector {
                 }
 
                 dash -> {
-                    val body = readLimited(connection, 256 * 1024)
+                    val body = readLimited(activeConnection, 256 * 1024)
                     when {
                         Regex("""<MPD[^>]*type\s*=\s*["']dynamic["']""", RegexOption.IGNORE_CASE)
                             .containsMatchIn(body) ->
