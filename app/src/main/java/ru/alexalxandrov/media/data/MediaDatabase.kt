@@ -227,7 +227,6 @@ class MediaDatabase(context: Context) :
     }
 
     @Synchronized
-    @Synchronized
     fun saveCachedArticles(items: List<CachedArticle>) {
         val database = writableDatabase
         database.beginTransaction()
@@ -294,6 +293,7 @@ class MediaDatabase(context: Context) :
         cachedAt = getLong(getColumnIndexOrThrow("cached_at"))
     )
 
+    @Synchronized
     fun updateChannelEnabled(id: String, enabled: Boolean) {
         val values = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
         writableDatabase.update("channels", values, "id=?", arrayOf(id))
