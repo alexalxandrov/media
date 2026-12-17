@@ -83,3 +83,15 @@ data class ProbeResult(
     val elapsedMs: Long,
     val message: String
 )
+
+
+data class CachedArticle(
+    val id: String,
+    val channelId: String,
+    val title: String,
+    val summary: String,
+    val body: String,
+    val sourceUrl: String,
+    val publishedAt: Long,
+    val cachedAt: Long = System.currentTimeMillis()
+)

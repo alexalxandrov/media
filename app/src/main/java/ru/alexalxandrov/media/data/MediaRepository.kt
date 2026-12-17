@@ -11,6 +11,12 @@ class MediaRepository(context: Context) {
     suspend fun sources(channelId: String? = null) = withContext(Dispatchers.IO) { database.sources(channelId) }
     suspend fun candidates() = withContext(Dispatchers.IO) { database.allCandidates() }
     suspend fun feeds() = withContext(Dispatchers.IO) { database.allFeeds() }
+    suspend fun cachedArticles(channelId: String? = null) = withContext(Dispatchers.IO) {
+        database.allCachedArticles(channelId)
+    }
+    suspend fun saveCachedArticles(items: List<CachedArticle>) = withContext(Dispatchers.IO) {
+        database.saveCachedArticles(items)
+    }
 
     suspend fun saveSource(source: StreamSource) = withContext(Dispatchers.IO) {
         database.saveSource(source)

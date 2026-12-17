@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 class MediaDatabase(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "media.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "media.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
@@ -39,10 +39,39 @@ class MediaDatabase(context: Context) :
                 discovered_at INTEGER NOT NULL, FOREIGN KEY(channel_id) REFERENCES channels(id)
             )
         """.trimIndent())
+        db.execSQL("""
+            CREATE TABLE cached_articles (
+                id TEXT PRIMARY KEY,
+                channel_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                body TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                published_at INTEGER NOT NULL,
+                cached_at INTEGER NOT NULL
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX cached_articles_date ON cached_articles(published_at DESC)")
         seedChannels(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS cached_articles (
+                    id TEXT PRIMARY KEY,
+                    channel_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    published_at INTEGER NOT NULL,
+                    cached_at INTEGER NOT NULL
+                )
+            """.trimIndent())
+            db.execSQL("CREATE INDEX IF NOT EXISTS cached_articles_date ON cached_articles(published_at DESC)")
+        }
+    }
 
     private fun seedChannels(db: SQLiteDatabase) {
         val channels = listOf(
@@ -198,6 +227,73 @@ class MediaDatabase(context: Context) :
     }
 
     @Synchronized
+    @Synchronized
+    fun saveCachedArticles(items: List<CachedArticle>) {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            items.forEach { item ->
+                database.insertWithOnConflict(
+                    "cached_articles",
+                    null,
+                    item.toValues(),
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            database.execSQL("""
+                DELETE FROM cached_articles
+                WHERE id NOT IN (
+                    SELECT id FROM cached_articles
+                    ORDER BY published_at DESC, cached_at DESC
+                    LIMIT 350
+                )
+            """.trimIndent())
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun allCachedArticles(channelId: String? = null): List<CachedArticle> {
+        val sql = if (channelId == null) {
+            "SELECT * FROM cached_articles ORDER BY published_at DESC, cached_at DESC LIMIT 350"
+        } else {
+            "SELECT * FROM cached_articles WHERE channel_id=? ORDER BY published_at DESC, cached_at DESC LIMIT 350"
+        }
+        val args = if (channelId == null) null else arrayOf(channelId)
+        return readableDatabase.rawQuery(sql, args).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.toCachedArticle()) }
+        }
+    }
+
+    @Synchronized
+    fun deleteCachedArticle(id: String) {
+        writableDatabase.delete("cached_articles", "id=?", arrayOf(id))
+    }
+
+    private fun CachedArticle.toValues() = ContentValues().apply {
+        put("id", id)
+        put("channel_id", channelId)
+        put("title", title)
+        put("summary", summary)
+        put("body", body)
+        put("source_url", sourceUrl)
+        put("published_at", publishedAt)
+        put("cached_at", cachedAt)
+    }
+
+    private fun android.database.Cursor.toCachedArticle() = CachedArticle(
+        id = getString(getColumnIndexOrThrow("id")),
+        channelId = getString(getColumnIndexOrThrow("channel_id")),
+        title = getString(getColumnIndexOrThrow("title")),
+        summary = getString(getColumnIndexOrThrow("summary")),
+        body = getString(getColumnIndexOrThrow("body")),
+        sourceUrl = getString(getColumnIndexOrThrow("source_url")),
+        publishedAt = getLong(getColumnIndexOrThrow("published_at")),
+        cachedAt = getLong(getColumnIndexOrThrow("cached_at"))
+    )
+
     fun updateChannelEnabled(id: String, enabled: Boolean) {
         val values = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
         writableDatabase.update("channels", values, "id=?", arrayOf(id))

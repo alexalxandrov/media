@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import ru.alexalxandrov.media.data.CachedArticle
 import ru.alexalxandrov.media.data.DiscoveryFeed
 import ru.alexalxandrov.media.data.MediaChannel
 import ru.alexalxandrov.media.data.MediaRepository
@@ -28,6 +29,7 @@ import ru.alexalxandrov.media.data.StreamKind
 import ru.alexalxandrov.media.data.StreamSource
 import ru.alexalxandrov.media.network.CatalogSync
 import ru.alexalxandrov.media.network.MirrorDiscovery
+import ru.alexalxandrov.media.network.NewsLibrarySync
 import ru.alexalxandrov.media.network.SourceProbe
 import ru.alexalxandrov.media.worker.MirrorDiscoveryWorker
 import java.util.concurrent.TimeUnit
@@ -44,6 +46,8 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
     val feeds: StateFlow<List<DiscoveryFeed>> = _feeds
     private val _candidates = MutableStateFlow(emptyList<MirrorCandidate>())
     val candidates: StateFlow<List<MirrorCandidate>> = _candidates
+    private val _articles = MutableStateFlow(emptyList<CachedArticle>())
+    val articles: StateFlow<List<CachedArticle>> = _articles
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message
     private val _busy = MutableStateFlow(false)
@@ -77,6 +81,7 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
             _sources.value = repository.sources()
             _feeds.value = repository.feeds()
             _candidates.value = repository.candidates()
+            _articles.value = repository.cachedArticles()
         }
     }
 
@@ -239,6 +244,45 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (error: Exception) {
                 _message.value = "Ошибка поиска зеркал: " + (error.localizedMessage ?: error.javaClass.simpleName)
+            } finally {
+                _busy.value = false
+                refresh()
+            }
+        }
+    }
+
+    fun syncContent(channelId: String? = null) {
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val selected = repository.channels().filter {
+                    channelId == null || it.id == channelId
+                }
+                var saved = 0
+                var feeds = 0
+                var pages = 0
+                var proxy = 0
+                val errors = mutableListOf<String>()
+                for (channel in selected) {
+                    val report = NewsLibrarySync.syncChannel(channel)
+                    withContext(Dispatchers.IO) {
+                        database.saveCachedArticles(report.articles)
+                    }
+                    saved += report.articles.size
+                    feeds += report.feedsChecked
+                    pages += report.pagesRead
+                    proxy += report.usedReaderProxy
+                    errors += report.errors
+                }
+                _message.value = buildString {
+                    append("Материалы загружены: " + saved + "; лент/страниц проверено: " +
+                        (feeds + pages) + "; через Reader: " + proxy + ".")
+                    if (errors.isNotEmpty()) append(" Ошибки: " + errors.take(3).joinToString("; "))
+                    append(" Тексты сохранены внутри приложения для чтения офлайн.")
+                }
+            } catch (error: Exception) {
+                _message.value = "Загрузка текстов не удалась: " +
+                    (error.localizedMessage ?: error.javaClass.simpleName)
             } finally {
                 _busy.value = false
                 refresh()

@@ -11,23 +11,27 @@
 - Mirror lists can be exported to and imported from JSON; imported entries start disabled until checked.
 - Source types are independent: TV, radio and text/subtitles.
 - HTTP(S) probe with response code, MIME type, latency and protected/offline states.
-- Built-in public-web mirror search through Bing RSS and DuckDuckGo HTML, plus optional user-configured RSS, Atom and HTML feeds.
+- Built-in public-web mirror search through Bing RSS, DuckDuckGo HTML, Google News RSS, Yandex and Jina Search, plus optional user-configured RSS, Atom and HTML feeds.
 - Versioned shared catalogue fetched from this repository with a CDN fallback; imported URLs remain review-only candidates.
+- Public mirror discovery uses Bing RSS, DuckDuckGo HTML and Jina Search; blocked public pages can be read through Jina Reader as a fallback. Search results are still untrusted and are never activated automatically.
+- Built-in live candidates include the official Current Time primary and backup HLS endpoints.
+- A separate **Тексты** library downloads article text from publisher RSS/Atom feeds and official pages, with a public-page Reader fallback. Saved articles are stored in local SQLite and remain readable offline.
 - New links are placed in a review queue. The app never silently activates a discovered mirror.
-- Initial discovery is queued on first launch when a network is available; built-in search and optional feeds run in the background every 12 hours.
+- Initial mirror discovery and text-library caching are queued on first launch when a network is available; mirror search and publisher feeds run in the background every 12 hours.
 - ExoPlayer / Media3 playback with HLS/DASH support and fallback to the next enabled source of the same media type; radio uses an audio-only control screen.
 - Dedicated text-only live mode plays the selected TV/radio audio without rendering video and transcribes Russian speech locally with Vosk.
 - Optional live subtitles are rendered over the video and can be switched on/off independently.
 - The decoded Media3 audio is tapped before playback; no microphone permission is requested and audio is not uploaded.
 - The app uses Android's current system network route. If the user has already enabled a VPN or an Orbot VPN-mode connection, app traffic follows that route.
 
-## Important boundaries in this first build
+## Important boundaries
 
-1. The built-in broadcaster directory contains metadata, not verified playable stream URLs. Add stream URLs that the broadcaster publishes or that you are otherwise authorized to use.
-2. Mirror discovery searches public Bing RSS and DuckDuckGo HTML results for each broadcaster, then inspects relevant pages for direct HLS/DASH/audio URLs. Optional RSS/Atom/HTML feeds can be added in Settings. Search results are not proof that a mirror is genuine: every candidate remains untrusted and requires manual review and a connectivity check. Pages without an extractable direct media URL are not presented as playable sources.
-3. VPN/Tor is not embedded or silently enabled. Android routes traffic through a user-enabled system VPN. The app does not bypass Android's VPN consent flow.
-4. Speech recognition uses the compact Vosk Russian model. The first use downloads about 45 MB once; the model is stored on the device and later recognition works offline. The compact model has a higher word-error rate than large server models, particularly with music, multiple speakers or poor audio. It uses several hundred megabytes of RAM while loaded.
-5. The source checker reports HTTP reachability. A successful HTTP response does not guarantee that a stream is playable or that the publisher permits its use.
+1. The built-in broadcaster directory includes broadcaster metadata, not a guarantee of permanently working stream URLs. Official Current Time primary and backup HLS endpoints are seeded as candidates; other live streams are discovered from official pages and public search results.
+2. Mirror discovery uses Bing RSS, DuckDuckGo HTML, Google News RSS, Yandex and Jina Search, then inspects pages for direct HLS/DASH/audio URLs. If the phone cannot read a public page directly, Jina Reader may fetch its text from an external server. This is a fallback, not a guaranteed bypass: it may also be blocked, and it cannot unlock authentication, paywalls or protected streams. Search queries and requested public URLs are sent to the external provider when that fallback is used. Every found stream remains an untrusted candidate and requires review and a connectivity check.
+3. The **Тексты** library downloads public RSS/Atom entries and article pages from the six built-in broadcasters. Titles, summaries and article text are stored in local SQLite (up to 350 records) and remain readable offline inside Media. This is a text fallback, not a verbatim transcript of a live broadcast. Live speech recognition still requires a reachable audio stream and the locally installed Vosk model.
+4. VPN/Tor is not embedded or silently enabled. Android routes traffic through a user-enabled system VPN; the app does not bypass Android's VPN consent flow.
+5. Speech recognition uses the compact Vosk Russian model. The first use downloads about 45 MB once; the model is stored on the device and later recognition works offline. The compact model has a higher word-error rate than large server models, particularly with music, multiple speakers or poor audio. It uses several hundred megabytes of RAM while loaded.
+6. The source checker reports HTTP reachability. A successful HTTP response does not guarantee that a stream is playable or that the publisher permits its use.
 
 ## Build
 
