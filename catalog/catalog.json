@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "version": 1,
+  "updatedAt": "2026-12-17",
+  "description": "Public candidate catalogue. Every address is imported as an untrusted suggestion and requires user review.",
+  "sources": []
+}

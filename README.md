@@ -10,8 +10,9 @@
 - Source types are independent: TV, radio and text/subtitles.
 - HTTP(S) probe with response code, MIME type, latency and protected/offline states.
 - Mirror discovery from user-configured RSS, Atom and HTML feeds.
+- Versioned shared catalogue fetched from this repository with a CDN fallback; imported URLs remain review-only candidates.
 - New links are placed in a review queue. The app never silently activates a discovered mirror.
-- Background discovery runs every 12 hours while Android reports a network connection.
+- Background discovery and shared-catalogue refresh run every 12 hours while Android reports a network connection.
 - ExoPlayer / Media3 playback with fallback to the next enabled source of the same media type.
 - Text mode polls a configured WebVTT/SRT-compatible endpoint and supports automatic scrolling.
 - The app uses Android's current system network route. If the user has already enabled a VPN or an Orbot VPN-mode connection, app traffic follows that route.
@@ -52,15 +53,15 @@ app/build/outputs/apk/debug/app-debug.apk
 2. Add a TV, radio or text source. The URL must be HTTP(S).
 3. Use **Проверить** to inspect connectivity, or **Проверить всё** for the broadcaster.
 4. Use the up/down controls to set failover priority. Disabled sources are skipped.
-5. In **Настройки**, add an RSS, Atom or HTML discovery page associated with a broadcaster.
-6. Run **Искать сейчас**, or let the background worker scan configured feeds every 12 hours.
+5. In **Настройки**, update the shared candidate catalogue and add RSS, Atom or HTML discovery pages associated with broadcasters.
+6. Run **Искать сейчас**, or let the background worker scan configured feeds and refresh the shared catalogue every 12 hours.
 7. Review candidates under **Кандидаты**. Check them and explicitly add or reject them.
 
 User-created sources and their priorities are stored locally in SQLite. Updating app code does not reset that database.
 
 ## Discovery feed rules
 
-The scanner extracts only HTTP(S) links from configured feeds. A candidate is retained when its URL or surrounding text matches the broadcaster name, or when its host matches the broadcaster's configured host list. The scanner rejects URLs containing embedded user credentials. Candidate discovery is heuristic; check each result before using it.
+The scanner extracts only HTTP(S) links from configured feeds. The shared catalogue is fetched from the project's raw GitHub endpoint, with jsDelivr as a fallback. A candidate is retained when its URL or surrounding text matches the broadcaster name, or when its host matches the broadcaster's configured host list. The scanner rejects URLs containing embedded user credentials. Candidate discovery is heuristic; check each result before using it.
 
 ## License
 

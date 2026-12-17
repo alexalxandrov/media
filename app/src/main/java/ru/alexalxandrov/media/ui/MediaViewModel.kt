@@ -19,6 +19,7 @@ import ru.alexalxandrov.media.data.MirrorCandidate
 import ru.alexalxandrov.media.data.SourceOrigin
 import ru.alexalxandrov.media.data.StreamKind
 import ru.alexalxandrov.media.data.StreamSource
+import ru.alexalxandrov.media.network.CatalogSync
 import ru.alexalxandrov.media.network.MirrorDiscovery
 import ru.alexalxandrov.media.network.SourceProbe
 import ru.alexalxandrov.media.worker.MirrorDiscoveryWorker
@@ -189,6 +190,17 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
             }
             _busy.value = false
             _message.value = "Поиск завершён. Новых кандидатов: $found"
+            refresh()
+        }
+    }
+
+    fun updateCatalog() {
+        viewModelScope.launch {
+            _busy.value = true
+            val result = CatalogSync.update(database)
+            _busy.value = false
+            _message.value = result.error
+                ?: "Общий каталог v${result.version}: новых кандидатов ${result.addedCandidates}"
             refresh()
         }
     }

@@ -189,7 +189,8 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         onAddFeed = { showAddFeed = true },
                         onDeleteFeed = vm::deleteFeed,
                         onScan = { vm.scanMirrors() },
-                        onProbeAll = { vm.probeAll() }
+                        onProbeAll = { vm.probeAll() },
+                        onCatalogUpdate = vm::updateCatalog
                     )
                 }
             }
@@ -452,7 +453,8 @@ private fun SettingsScreen(
     onAddFeed: () -> Unit,
     onDeleteFeed: (DiscoveryFeed) -> Unit,
     onScan: () -> Unit,
-    onProbeAll: () -> Unit
+    onProbeAll: () -> Unit,
+    onCatalogUpdate: () -> Unit
 ) {
     val names = channels.associate { it.id to it.name }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -462,6 +464,11 @@ private fun SettingsScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onScan, enabled = !busy) { Icon(Icons.Default.Search, contentDescription = null); Text("Искать сейчас") }
             OutlinedButton(onClick = onProbeAll, enabled = !busy) { Icon(Icons.Default.WifiTethering, contentDescription = null); Text("Проверить всё") }
+        }
+        OutlinedButton(onClick = onCatalogUpdate, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.CloudDownload, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Обновить общий каталог зеркал")
         }
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
