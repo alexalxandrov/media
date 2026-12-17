@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
+import org.vosk.SpeakerModel
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -19,7 +20,9 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlin.math.max
+import java.util.Locale
 import ru.alexalxandrov.media.network.NetworkRoute
+import ru.alexalxandrov.media.logging.AppLog
 
 enum class TranscriptionStatus {
     STOPPED,
@@ -36,7 +39,11 @@ data class LiveTranscriptState(
     val text: String = "",
     val partial: String = "",
     val error: String? = null,
-    val droppedAudioChunks: Int = 0
+    val droppedAudioChunks: Int = 0,
+    val speakerModelInstalled: Boolean = false,
+    val speakerModelInstalling: Boolean = false,
+    val speakerModelProgress: Int = 0,
+    val speakerModelError: String? = null
 ) {
     val statusLabel: String
         get() = when (status) {
@@ -67,6 +74,9 @@ object LiveTranscriber {
         "https://alphacephei.com/vosk/models/vosk-model-small-ru-0.22.zip"
     private const val MODEL_FALLBACK_URL =
         "https://huggingface.co/localstack/vosk-models/resolve/main/vosk-model-small-ru-0.22.zip"
+    private const val SPEAKER_MODEL_NAME = "vosk-model-spk-0.4"
+    private const val SPEAKER_MODEL_URL =
+        "https://alphacephei.com/vosk/models/vosk-model-spk-0.4.zip"
     private const val MAX_ARCHIVE_BYTES = 120L * 1024L * 1024L
     private const val MAX_EXTRACTED_BYTES = 360L * 1024L * 1024L
     private const val TARGET_SAMPLE_RATE = 16_000
@@ -89,6 +99,7 @@ object LiveTranscriber {
 
     private var worker: Thread? = null
     private var downloading = false
+    private var downloadingSpeakerModel = false
 
     fun start(context: Context, newSessionId: String) {
         val appContext = context.applicationContext
@@ -97,11 +108,16 @@ object LiveTranscriber {
                 sessionId = newSessionId
                 queue.clear()
                 droppedChunks = 0
-                mutableState.value = LiveTranscriptState()
+                mutableState.value = LiveTranscriptState(
+                    speakerModelInstalled = isSpeakerModelInstalled(appContext)
+                )
             }
 
             requested = true
             currentModelPath = modelDirectory(appContext).absolutePath
+            mutableState.value = mutableState.value.copy(
+                speakerModelInstalled = isSpeakerModelInstalled(appContext)
+            )
             if (!isModelInstalled(appContext)) {
                 mutableState.value = mutableState.value.copy(
                     status = TranscriptionStatus.NEEDS_MODEL,
@@ -131,6 +147,97 @@ object LiveTranscriber {
 
     fun hasRussianModel(context: Context): Boolean = isModelInstalled(context.applicationContext)
 
+    fun hasSpeakerModel(context: Context): Boolean =
+        isSpeakerModelInstalled(context.applicationContext)
+
+    suspend fun downloadSpeakerModel(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            if (downloadingSpeakerModel || isSpeakerModelInstalled(appContext)) {
+                mutableState.value = mutableState.value.copy(
+                    speakerModelInstalled = isSpeakerModelInstalled(appContext),
+                    speakerModelError = null
+                )
+                return
+            }
+            downloadingSpeakerModel = true
+            mutableState.value = mutableState.value.copy(
+                speakerModelInstalling = true,
+                speakerModelProgress = 0,
+                speakerModelError = null
+            )
+        }
+
+        AppLog.info("Распознавание говорящих", "Начата загрузка модели определения говорящих Vosk (около 13 МБ).")
+        try {
+            withContext(Dispatchers.IO) {
+                val archive = File(appContext.cacheDir, SPEAKER_MODEL_NAME + ".zip.part")
+                val staging = File(appContext.filesDir, SPEAKER_MODEL_NAME + ".extracting")
+                val target = speakerModelDirectory(appContext)
+                archive.delete()
+                deleteRecursively(staging)
+                staging.mkdirs()
+
+                try {
+                    downloadArchive(appContext, SPEAKER_MODEL_URL, archive)
+                    extractModelArchive(archive, staging)
+                    val modelRoot = staging.walkTopDown().firstOrNull { candidate ->
+                        candidate.isDirectory &&
+                            File(candidate, "mfcc.conf").isFile &&
+                            File(candidate, "final.ext.raw").isFile &&
+                            File(candidate, "mean.vec").isFile &&
+                            File(candidate, "transform.mat").isFile
+                    } ?: throw IllegalStateException("В архиве не найдена полная модель говорящих")
+
+                    deleteRecursively(target)
+                    target.parentFile?.mkdirs()
+                    if (!modelRoot.renameTo(target)) copyDirectory(modelRoot, target)
+                    require(isSpeakerModelInstalled(appContext)) {
+                        "Модель говорящих не прошла проверку файлов"
+                    }
+                } finally {
+                    archive.delete()
+                    deleteRecursively(staging)
+                }
+            }
+
+            mutableState.value = mutableState.value.copy(
+                speakerModelInstalled = true,
+                speakerModelInstalling = false,
+                speakerModelProgress = 100,
+                speakerModelError = null
+            )
+            AppLog.info("Распознавание говорящих", "Модель говорящих установлена.")
+            restartRecognizerWithSpeakerModel(appContext)
+        } catch (error: Exception) {
+            val message = error.localizedMessage ?: "Не удалось установить модель говорящих"
+            mutableState.value = mutableState.value.copy(
+                speakerModelInstalling = false,
+                speakerModelError = message
+            )
+            AppLog.error("Распознавание говорящих", "Не удалось установить модель: " + message)
+        } finally {
+            synchronized(lock) { downloadingSpeakerModel = false }
+        }
+    }
+
+    private suspend fun restartRecognizerWithSpeakerModel(context: Context) {
+        val activeSession = sessionId ?: return
+        if (!requested) return
+        val oldWorker = synchronized(lock) {
+            requested = false
+            queue.clear()
+            worker
+        }
+        oldWorker?.interrupt()
+        withContext(Dispatchers.IO) { oldWorker?.join(6_000) }
+        synchronized(lock) {
+            if (worker === oldWorker && oldWorker?.isAlive != true) worker = null
+        }
+        start(context, activeSession)
+        AppLog.info("Распознавание говорящих", "Распознаватель перезапущен с разделением по голосам.")
+    }
+
     fun stop() {
         requested = false
         queue.clear()
@@ -140,6 +247,7 @@ object LiveTranscriber {
             partial = "",
             error = null
         )
+        AppLog.info("Расшифровка", "Расшифровка остановлена.")
     }
 
     fun offerAudio(bytes: ByteArray, sampleRate: Int, channels: Int) {
@@ -269,7 +377,11 @@ object LiveTranscriber {
                             val percent = ((total * 100) / expectedLength).toInt().coerceIn(0, 99)
                             if (percent != lastPercent) {
                                 lastPercent = percent
-                                mutableState.value = mutableState.value.copy(progress = percent)
+                                mutableState.value = if (mutableState.value.speakerModelInstalling) {
+                                    mutableState.value.copy(speakerModelProgress = percent)
+                                } else {
+                                    mutableState.value.copy(progress = percent)
+                                }
                             }
                         }
                     }
@@ -319,16 +431,28 @@ object LiveTranscriber {
     private fun recognitionLoop(context: Context) {
         var model: Model? = null
         var recognizer: Recognizer? = null
+        var speakerModel: SpeakerModel? = null
+        val speakerClusters = SpeakerClusterer()
         val resampler = Pcm16Resampler()
         var idleSince = System.currentTimeMillis()
 
         try {
             model = Model(modelDirectory(context).absolutePath)
-            recognizer = Recognizer(model, TARGET_SAMPLE_RATE.toFloat())
+            speakerModel = if (isSpeakerModelInstalled(context)) {
+                SpeakerModel(speakerModelDirectory(context).absolutePath)
+            } else null
+            recognizer = if (speakerModel != null) {
+                Recognizer(model, TARGET_SAMPLE_RATE.toFloat(), speakerModel)
+            } else {
+                Recognizer(model, TARGET_SAMPLE_RATE.toFloat())
+            }
+            recognizer.setWords(true)
             mutableState.value = mutableState.value.copy(
                 status = if (requested) TranscriptionStatus.LISTENING else TranscriptionStatus.STOPPED,
+                speakerModelInstalled = speakerModel != null,
                 error = null
             )
+            AppLog.info("Расшифровка", if (speakerModel != null) "Vosk запущен: русский язык, разделение по голосам включено." else "Vosk запущен: русский язык. Модель говорящих не установлена.")
 
             while (true) {
                 if (!requested) {
@@ -345,8 +469,10 @@ object LiveTranscriber {
                 if (pcm.isEmpty()) continue
 
                 if (recognizer.acceptWaveForm(pcm, pcm.size)) {
-                    val finalText = parseText(recognizer.result)
-                    if (finalText.isNotBlank()) appendFinal(finalText)
+                    val resultJson = recognizer.result
+                    val finalText = parseText(resultJson)
+                    val speaker = speakerClusters.assign(parseSpeakerVector(resultJson))
+                    if (finalText.isNotBlank()) appendFinal(finalText, speaker)
                     mutableState.value = mutableState.value.copy(partial = "")
                 } else {
                     val partialText = parseText(recognizer.partialResult, "partial")
@@ -358,18 +484,22 @@ object LiveTranscriber {
 
             val tail = recognizer.finalResult
             val tailText = parseText(tail)
-            if (tailText.isNotBlank()) appendFinal(tailText)
+            val tailSpeaker = speakerClusters.assign(parseSpeakerVector(tail))
+            if (tailText.isNotBlank()) appendFinal(tailText, tailSpeaker)
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (error: Exception) {
             if (requested) {
+                val message = error.localizedMessage ?: "Не удалось распознать звук"
                 mutableState.value = mutableState.value.copy(
                     status = TranscriptionStatus.ERROR,
-                    error = error.localizedMessage ?: "Не удалось распознать звук"
+                    error = message
                 )
+                AppLog.error("Расшифровка", "Ошибка Vosk: " + message)
             }
         } finally {
             runCatching { recognizer?.close() }
+            runCatching { speakerModel?.close() }
             runCatching { model?.close() }
             synchronized(lock) {
                 if (worker === Thread.currentThread()) worker = null
@@ -380,13 +510,74 @@ object LiveTranscriber {
         }
     }
 
-    private fun appendFinal(segment: String) {
-        val cleaned = segment.trim()
+    private fun appendFinal(segment: String, speaker: String? = null) {
+        val cleaned = formatRussianSegment(segment)
         if (cleaned.isBlank()) return
         val current = mutableState.value
         if (current.text.trimEnd().endsWith(cleaned)) return
-        val combined = (current.text.trimEnd() + " " + cleaned).trim().takeLast(MAX_TRANSCRIPT_CHARS)
+        val prefix = if (speaker.isNullOrBlank()) {
+            if (current.text.isBlank()) "" else " "
+        } else if (current.text.isBlank()) {
+            speaker + ":\n"
+        } else {
+            val previousSpeaker = current.text.substringAfterLast("\n\n").substringBefore(":\n")
+            if (previousSpeaker == speaker) "\n" else "\n\n" + speaker + ":\n"
+        }
+        val combined = (current.text.trimEnd() + prefix + cleaned).trim().takeLast(MAX_TRANSCRIPT_CHARS)
         mutableState.value = current.copy(text = combined, partial = "")
+        AppLog.info("Расшифровка", (speaker?.let { it + ": " } ?: "") + cleaned.take(220))
+    }
+
+    fun formatRussianSegment(raw: String): String {
+        var text = raw.replace(Regex("\\s+"), " ").trim()
+        if (text.isBlank()) return ""
+        text = text.replace(Regex("\\s+([,.;:!?])")) { it.groupValues[1] }
+        text = text.replace(Regex("([,;:])(?=\\S)")) { it.value + " " }
+        val commaBefore = Regex("\\s+(но|однако|зато|поэтому|хотя|который|которая|которые|когда|если|потому что)\\s+", RegexOption.IGNORE_CASE)
+        text = commaBefore.replace(text) { match -> ", " + match.groupValues[1] + " " }
+        text = text.replace(Regex("\\s+"), " ").trim()
+        text = text.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("ru", "RU")) else it.toString() }
+        if (!text.endsWith(".") && !text.endsWith("!") && !text.endsWith("?") && !text.endsWith("…")) {
+            val questionEnd = Regex(".*\\b(кто|что|где|когда|почему|зачем|как|сколько|какой|какая|какие|куда|откуда|ли)$", RegexOption.IGNORE_CASE)
+            text += if (questionEnd.matches(text)) "?" else "."
+        }
+        return text
+    }
+
+    private fun parseSpeakerVector(json: String): FloatArray? = runCatching {
+        val array = JSONObject(json).optJSONArray("spk") ?: return@runCatching null
+        if (array.length() < 8) return@runCatching null
+        FloatArray(array.length()) { index -> array.optDouble(index).toFloat() }
+    }.getOrNull()
+
+    private class SpeakerClusterer {
+        private val centers = mutableListOf<FloatArray>()
+
+        fun assign(vector: FloatArray?): String? {
+            if (vector == null || vector.isEmpty()) return null
+            var bestIndex = -1
+            var bestScore = -1f
+            centers.forEachIndexed { index, center ->
+                if (center.size != vector.size) return@forEachIndexed
+                var dot = 0.0
+                var left = 0.0
+                var right = 0.0
+                for (i in vector.indices) {
+                    dot += vector[i] * center[i]
+                    left += vector[i] * vector[i]
+                    right += center[i] * center[i]
+                }
+                val score = if (left > 0.0 && right > 0.0) (dot / kotlin.math.sqrt(left * right)).toFloat() else -1f
+                if (score > bestScore) { bestScore = score; bestIndex = index }
+            }
+            if (bestIndex >= 0 && bestScore >= 0.72f) {
+                val center = centers[bestIndex]
+                for (i in center.indices) center[i] = center[i] * 0.8f + vector[i] * 0.2f
+                return "Спикер " + (bestIndex + 1)
+            }
+            centers += vector.copyOf()
+            return "Спикер " + centers.size
+        }
     }
 
     fun clearTranscript() {
@@ -398,6 +589,17 @@ object LiveTranscriber {
 
     private fun modelDirectory(context: Context): File =
         File(context.filesDir, "speech-model/$MODEL_NAME")
+
+    private fun speakerModelDirectory(context: Context): File =
+        File(context.filesDir, "speech-model/$SPEAKER_MODEL_NAME")
+
+    private fun isSpeakerModelInstalled(context: Context): Boolean {
+        val directory = speakerModelDirectory(context)
+        return File(directory, "mfcc.conf").isFile &&
+            File(directory, "final.ext.raw").isFile &&
+            File(directory, "mean.vec").isFile &&
+            File(directory, "transform.mat").isFile
+    }
 
     private fun isModelInstalled(context: Context): Boolean {
         val directory = modelDirectory(context)

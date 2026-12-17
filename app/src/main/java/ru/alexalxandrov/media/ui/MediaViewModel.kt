@@ -29,6 +29,7 @@ import ru.alexalxandrov.media.data.StreamSource
 import ru.alexalxandrov.media.network.CatalogSync
 import ru.alexalxandrov.media.network.MirrorDiscovery
 import ru.alexalxandrov.media.network.SourceProbe
+import ru.alexalxandrov.media.logging.AppLog
 import ru.alexalxandrov.media.worker.MirrorDiscoveryWorker
 import java.util.concurrent.TimeUnit
 
@@ -165,7 +166,9 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
     fun probe(source: StreamSource) {
         viewModelScope.launch {
             _busy.value = true
+            AppLog.info("Проверка источника", "Проверяю «" + source.label + "»: " + source.url)
             val result = SourceProbe.check(source.url, getApplication())
+            AppLog.info("Проверка источника", "Результат «" + source.label + "»: " + result.status.label + " · HTTP " + (result.statusCode?.toString() ?: "нет ответа") + " · " + result.elapsedMs + " мс · " + result.message)
             repository.saveSource(
                 source.copy(
                     status = result.status,
@@ -175,6 +178,7 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
             _busy.value = false
+            AppLog.info("Проверка источника", "Результат «" + source.label + "»: " + result.status.label + " · " + result.elapsedMs + " мс · " + result.message)
             _message.value = "${source.label}: ${result.status.label} · ${result.elapsedMs} мс"
             refresh()
         }
@@ -209,6 +213,7 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
                 val channelsToScan = repository.channels().filter {
                     channelId == null || it.id == channelId
                 }
+                AppLog.info("Поиск зеркал", "Запуск ручного поиска. Каналы: " + channelsToScan.joinToString { it.name } + ".")
                 val configuredFeeds = repository.feeds()
                 val finder = MirrorDiscovery(getApplication())
                 var added = 0
@@ -226,11 +231,14 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
                     pages += report.resultPagesVisited
                     feedsScanned += report.feedsScanned
                     errors += report.errors
+                    AppLog.info("Поиск зеркал", "Канал «" + channel.name + "»: запросов " + report.searchRequests + ", страниц " + report.resultPagesVisited + ", кандидатов " + report.candidates.size + ".")
                     added += withContext(Dispatchers.IO) {
                         report.candidates.count { database.addCandidate(it) }
                     }
                 }
 
+                AppLog.info("Поиск зеркал", "Общий итог: новых кандидатов " + added + ", запросов " + requests + ", страниц " + pages + ", лент " + feedsScanned + ".")
+                if (errors.isNotEmpty()) AppLog.warning("Поиск зеркал", errors.joinToString(" | ").take(1600))
                 _message.value = buildString {
                     append("Поиск завершён: новых кандидатов $added; поисковых запросов $requests; страниц проверено $pages; лент $feedsScanned.")
                     if (added == 0 && errors.isEmpty()) {
@@ -242,6 +250,7 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             } catch (error: Exception) {
+                AppLog.error("Поиск зеркал", "Сбой поиска: " + (error.localizedMessage ?: error.javaClass.simpleName))
                 _message.value = "Ошибка поиска зеркал: " + (error.localizedMessage ?: error.javaClass.simpleName)
             } finally {
                 _busy.value = false

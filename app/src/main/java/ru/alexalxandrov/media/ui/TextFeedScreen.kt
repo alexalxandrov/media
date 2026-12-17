@@ -31,6 +31,7 @@ import ru.alexalxandrov.media.network.LiveStreamState
 import ru.alexalxandrov.media.speech.LiveTranscriber
 import ru.alexalxandrov.media.speech.SpeechPlayerFactory
 import ru.alexalxandrov.media.speech.TranscriptionStatus
+import ru.alexalxandrov.media.logging.AppLog
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -44,11 +45,35 @@ fun TextFeedScreen(source: StreamSource) {
     var liveWarning by remember(source.id) { mutableStateOf<String?>(null) }
     var playbackError by remember(source.id) { mutableStateOf<String?>(null) }
     var downloadingModel by remember(source.id) { mutableStateOf(false) }
+    var downloadingSpeakerModel by remember(source.id) { mutableStateOf(false) }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                AppLog.info(
+                    "Текстовый эфир",
+                    if (playing) "Аудиопоток «" + source.label + "» воспроизводится."
+                    else "Аудиопоток «" + source.label + "» приостановлен."
+                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> AppLog.info("Текстовый эфир", "Буферизация аудиопотока «" + source.label + "».")
+                    Player.STATE_READY -> AppLog.info("Текстовый эфир", "Аудиопоток «" + source.label + "» готов.")
+                    Player.STATE_ENDED -> AppLog.warning("Текстовый эфир", "Аудиопоток «" + source.label + "» завершился.")
+                    Player.STATE_IDLE -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                AppLog.error(
+                    "Текстовый эфир",
+                    "Ошибка аудиопотока «" + source.label + "»: " + error.errorCodeName +
+                        " · " + (error.localizedMessage ?: "нет описания")
+                )
+                playbackError = "Ошибка аудиопотока: " + error.errorCodeName
             }
         }
         player.addListener(listener)
@@ -63,10 +88,13 @@ fun TextFeedScreen(source: StreamSource) {
         LiveTranscriber.stop()
         playbackError = null
         liveWarning = null
+        AppLog.info("Текстовый эфир", "Проверяю аудиопоток «" + source.label + "»: " + source.url)
         val inspection = withContext(Dispatchers.IO) {
             LiveStreamInspector.inspect(source.url, context)
         }
+        AppLog.info("Текстовый эфир", "Проверка «" + source.label + "»: " + inspection.state.name + " · " + inspection.detail)
         if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
+            AppLog.warning("Текстовый эфир", "Адрес «" + source.label + "» определён как запись/VOD.")
             playbackError = inspection.detail + ". Текстовый эфир не запущен."
             return@LaunchedEffect
         }
@@ -98,6 +126,16 @@ fun TextFeedScreen(source: StreamSource) {
         }
     }
 
+    fun installSpeakerModel() {
+        scope.launch {
+            downloadingSpeakerModel = true
+            try {
+                LiveTranscriber.downloadSpeakerModel(context)
+            } finally {
+                downloadingSpeakerModel = false
+            }
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -139,6 +177,34 @@ fun TextFeedScreen(source: StreamSource) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (transcription.speakerModelInstalling) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Устанавливаю определение говорящих…", style = MaterialTheme.typography.labelSmall)
+                    LinearProgressIndicator(
+                        progress = { transcription.speakerModelProgress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else if (!transcription.speakerModelInstalled) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Чтобы подписывать реплики разными голосами, нужна дополнительная модель Vosk (~13 МБ).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = ::installSpeakerModel,
+                        enabled = !downloadingSpeakerModel
+                    ) {
+                        Text(if (downloadingSpeakerModel) "Загружаю модель голосов…" else "Включить определение говорящих")
+                    }
+                }
+                if (transcription.speakerModelError != null) {
+                    Text(
+                        transcription.speakerModelError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
                 if (transcription.status == TranscriptionStatus.DOWNLOADING) {
                     Spacer(Modifier.height(9.dp))
                     LinearProgressIndicator(
@@ -178,15 +244,35 @@ fun TextFeedScreen(source: StreamSource) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    Text(
-                        transcription.text.takeLast(32_000),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, lineHeight = 30.sp),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        transcription.text.takeLast(32_000).split("\n\n").filter { it.isNotBlank() }.forEach { block ->
+                            val firstLine = block.substringBefore("\n")
+                            val hasSpeaker = firstLine.startsWith("Спикер ") && block.contains("\n")
+                            if (hasSpeaker) {
+                                Text(
+                                    firstLine.removeSuffix(":"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    block.substringAfter("\n"),
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, lineHeight = 30.sp),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            } else {
+                                Text(
+                                    block,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, lineHeight = 30.sp),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                     if (transcription.partial.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            transcription.partial,
+                            LiveTranscriber.formatRussianSegment(transcription.partial),
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = 19.sp,
                                 lineHeight = 30.sp,

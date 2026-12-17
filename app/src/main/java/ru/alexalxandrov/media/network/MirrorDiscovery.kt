@@ -13,6 +13,7 @@ import ru.alexalxandrov.media.data.DiscoveryFeed
 import ru.alexalxandrov.media.data.MediaChannel
 import ru.alexalxandrov.media.data.MirrorCandidate
 import ru.alexalxandrov.media.data.StreamKind
+import ru.alexalxandrov.media.logging.AppLog
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLDecoder
@@ -44,6 +45,7 @@ class MirrorDiscovery(private val context: Context) {
 
     private data class ProviderResult(
         val engine: String,
+        val query: String,
         val hits: List<SearchHit>,
         val error: String? = null
     )
@@ -65,30 +67,40 @@ class MirrorDiscovery(private val context: Context) {
             "Jina Search" to { q: String -> searchJina(q) }
         )
 
+        AppLog.info("Поиск зеркал", "Начинаю поиск для «${channel.name}»: ${queries.size} поисковых фраз, ${requests.size} систем.")
         val providerResults = coroutineScope {
             requests.flatMap { (engine, search) ->
-                queries.take(2).map { query ->
+                queries.map { query ->
                     async {
                         runCatching { search(query) }.fold(
-                            { ProviderResult(engine, it) },
-                            { ProviderResult(engine, emptyList(), shortError(it)) }
+                            { ProviderResult(engine, query, it) },
+                            { ProviderResult(engine, query, emptyList(), shortError(it)) }
                         )
                     }
                 }
             }.awaitAll()
         }
         providerResults.forEach { result ->
-            result.error?.let { errors += result.engine + ": " + it }
+            if (result.error != null) {
+                val line = "${result.engine}: ошибка запроса «${result.query.take(70)}»: ${result.error}"
+                errors += line
+                AppLog.warning("Поиск · ${result.engine}", line)
+            } else {
+                AppLog.info("Поиск · ${result.engine}", "Фраза «${result.query.take(80)}»: найдено страниц — ${result.hits.size}.")
+            }
         }
 
         val hits = (builtInPages(channel) + providerResults.flatMap { it.hits })
             .distinctBy { it.url }
             .take(MAX_RESULT_PAGES)
+        AppLog.info("Поиск зеркал", "Получено ${hits.size} уникальных страниц для проверки; всего результатов поисковиков — ${providerResults.sumOf { it.hits.size }}.")
 
         val pageCandidates = coroutineScope {
             hits.map { hit -> async { scanSearchHit(hit, channel) } }.awaitAll()
         }
+        val extractedCount = pageCandidates.sumOf { it.size }
         pageCandidates.flatten().forEach { candidates.putIfAbsent(it.url, it) }
+        AppLog.info("Поиск зеркал", "Из страниц извлечено медиакандидатов: ${extractedCount}.")
 
         var feedsScanned = 0
         feeds.filter { it.enabled && it.channelId == channel.id }.forEach { feed ->
@@ -112,6 +124,7 @@ class MirrorDiscovery(private val context: Context) {
         }
         if (vodSkipped > 0) errors += "Отброшено записей/VOD: " + vodSkipped
 
+        AppLog.info("Поиск зеркал", "Проверка завершена для «${channel.name}»: поисковых запросов — ${providerResults.size}, страниц — ${hits.size}, кандидатов — ${liveCandidates.size}, отброшено записей/VOD — ${vodSkipped}.")
         DiscoveryReport(
             candidates = liveCandidates,
             searchRequests = providerResults.size,
@@ -126,9 +139,9 @@ class MirrorDiscovery(private val context: Context) {
 
     private fun searchQueries(channel: MediaChannel): List<String> = when (channel.id) {
         "tvrain" -> listOf(
-            "\"Дождь\" телеканал смотреть прямой эфир онлайн",
-            "TV Rain live stream HLS m3u8 зеркало",
-            "wl.tvrain.tv playlist m3u8"
+            "\"Телеканал Дождь\" прямой эфир смотреть онлайн",
+            "TV Rain live stream HLS playlist m3u8",
+            "Дождь телеканал поток трансляция зеркало live"
         )
         "radiosvoboda" -> listOf(
             "\"Радио Свобода\" прямой эфир слушать онлайн",
@@ -178,6 +191,20 @@ class MirrorDiscovery(private val context: Context) {
                 kind = StreamKind.TV,
                 foundFrom = "Публично опубликованный основной HLS-адрес TV Rain",
                 reason = "Кандидат основного потока Дождя. Адрес требует проверки доступности и live."
+            ),
+            MirrorCandidate(
+                channelId = channel.id,
+                url = "https://stream.tvrain.tv/live/tvrain.m3u8",
+                kind = StreamKind.TV,
+                foundFrom = "Альтернативный адрес из стороннего списка IPTV",
+                reason = "Неофициально опубликованный резервный URL. Не включать без успешной проверки HLS и воспроизведения."
+            ),
+            MirrorCandidate(
+                channelId = channel.id,
+                url = "https://stream.tvrain.tv/hls/tvrain_live.m3u8",
+                kind = StreamKind.TV,
+                foundFrom = "Альтернативный адрес из стороннего списка IPTV",
+                reason = "Неофициально опубликованный резервный URL. Не включать без успешной проверки HLS и воспроизведения."
             )
         )
         "radiosvoboda" -> listOf(
@@ -275,11 +302,12 @@ class MirrorDiscovery(private val context: Context) {
         hit: SearchHit,
         channel: MediaChannel
     ): List<MirrorCandidate> = withContext(Dispatchers.IO) {
-        val directAllowed = isRelevant(hit.title + " " + hit.snippet + " " + hit.url, channel) ||
-            isKnownStreamHost(hit.url, channel)
-        val direct = if (directAllowed) {
-            candidateForMediaUrl(hit.url, null, channel, hit.engine, "Прямая медиассылка из поисковой выдачи")
-        } else null
+        // Search queries are channel-specific; media URLs are kept as review-only
+        // candidates even when the result title omits the broadcaster's name.
+        val direct = candidateForMediaUrl(
+            hit.url, null, channel, hit.engine,
+            "Прямая медиассылка из поисковой выдачи по запросу канала"
+        )
         if (direct != null) return@withContext listOf(direct)
 
         val pageUrl = safeUrl(hit.url) ?: return@withContext emptyList()
@@ -289,9 +317,9 @@ class MirrorDiscovery(private val context: Context) {
         val document = Jsoup.parse(fetched, pageUrl)
         val pageContext = hit.title + " " + hit.snippet + " " +
             document.title() + " " + document.text().take(3500) + " " + pageUrl
-        if (!isRelevant(pageContext, channel) && !isKnownStreamHost(pageUrl, channel)) {
-            return@withContext emptyList()
-        }
+        // Do not reject an entire result because its title or landing page omits
+        // the channel alias. The search phrase itself is channel-scoped and every
+        // extracted URL remains a candidate that the user must review before use.
         extractMediaCandidates(
             fetched, document, pageUrl, channel,
             hit.engine + " · " + pageUrl,
@@ -338,28 +366,34 @@ class MirrorDiscovery(private val context: Context) {
         return runCatching { Jsoup.parse(text, address, parser) }.getOrNull()
     }
 
-    private fun fetchText(address: String, maxChars: Int): String? = runCatching {
-        val connection = NetworkRoute.openHttpConnection(context, address) { request ->
-            request.setRequestProperty(
-                "Accept",
-                "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/plain,*/*"
-            )
-        }
-        try {
-            connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
-                val output = StringBuilder()
-                val buffer = CharArray(8192)
-                while (output.length < maxChars) {
-                    val count = reader.read(buffer, 0, minOf(buffer.size, maxChars - output.length))
-                    if (count < 0) break
-                    output.append(buffer, 0, count)
-                }
-                output.toString()
+    private fun fetchText(address: String, maxChars: Int): String? {
+        return try {
+            val connection = NetworkRoute.openHttpConnection(context, address) { request ->
+                request.setRequestProperty(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/plain,*/*"
+                )
             }
-        } finally {
-            connection.disconnect()
+            try {
+                connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                    val output = StringBuilder()
+                    val buffer = CharArray(8192)
+                    while (output.length < maxChars) {
+                        val count = reader.read(buffer, 0, minOf(buffer.size, maxChars - output.length))
+                        if (count < 0) break
+                        output.append(buffer, 0, count)
+                    }
+                    output.toString()
+                }
+            } finally {
+                connection.disconnect()
+            }
+        } catch (error: Exception) {
+            val host = runCatching { URI(address).host }.getOrNull() ?: "неизвестный сервер"
+            AppLog.warning("Сеть поиска", "Не удалось получить ответ от $host: ${shortError(error)}")
+            null
         }
-    }.getOrNull()
+    }
 
     private fun extractMediaCandidates(
         html: String,
@@ -474,6 +508,7 @@ class MirrorDiscovery(private val context: Context) {
 
     private fun isSearchHost(address: String): Boolean {
         val host = runCatching { URI(address).host?.lowercase() }.getOrNull() ?: return true
+        if (host == "news.google.com" || host.endsWith(".news.google.com")) return false
         return listOf(
             "bing.com", "duckduckgo.com", "google.com", "yandex.ru",
             "search.brave.com", "microsoft.com", "jina.ai"
@@ -507,7 +542,7 @@ class MirrorDiscovery(private val context: Context) {
     private companion object {
         const val MAX_SEARCH_CHARS = 2_500_000
         const val MAX_PAGE_CHARS = 3_000_000
-        const val MAX_RESULT_PAGES = 22
+        const val MAX_RESULT_PAGES = 50
         const val MAX_LIVE_CHECKS = 42
         const val MAX_MEDIA_URLS_PER_PAGE = 60
         const val USER_AGENT = "MediaReceiver/0.4 Android"

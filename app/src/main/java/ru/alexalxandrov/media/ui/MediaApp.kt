@@ -3,6 +3,8 @@ package ru.alexalxandrov.media.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -20,9 +22,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import ru.alexalxandrov.media.data.*
 import ru.alexalxandrov.media.network.NetworkRoute
+import ru.alexalxandrov.media.logging.AppLog
 
 private enum class AppTab(val title: String) {
-    LIVE("Эфир"), CATALOG("Каталог"), TEXT("Тексты"), CANDIDATES("Кандидаты"), SETTINGS("Настройки")
+    LIVE("Эфир"), VIDEO("Видео"), TEXT("Тексты"), CATALOG("Каталог"), CANDIDATES("Кандидаты"), LOGS("Логи"), SETTINGS("Настройки")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,7 +83,10 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
     var selectedChannel by remember { mutableStateOf<MediaChannel?>(null) }
     var playerSource by remember { mutableStateOf<StreamSource?>(null) }
     var textSource by remember { mutableStateOf<StreamSource?>(null) }
+    var playerFromVideoTab by remember { mutableStateOf(false) }
     var showAddFeed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { AppLog.initialize(context) }
 
     LaunchedEffect(message) {
         if (message != null) {
@@ -123,10 +129,12 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     if (selectedChannel != null || playerSource != null || textSource != null) {
                         IconButton(onClick = {
                             when {
-                                playerSource != null || textSource != null -> {
+                                playerSource != null -> {
                                     playerSource = null
-                                    textSource = null
+                                    if (playerFromVideoTab) selectedChannel = null
+                                    playerFromVideoTab = false
                                 }
+                                textSource != null -> textSource = null
                                 else -> selectedChannel = null
                             }
                         }) {
@@ -146,21 +154,39 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (selectedChannel == null && playerSource == null && textSource == null) {
-                NavigationBar {
-                    AppTab.entries.forEach { item ->
-                        val icon = when (item) {
-                            AppTab.LIVE -> Icons.Default.PlayCircle
-                            AppTab.CATALOG -> Icons.Default.LibraryBooks
-                            AppTab.TEXT -> Icons.Default.Article
-                            AppTab.CANDIDATES -> Icons.Default.Search
-                            AppTab.SETTINGS -> Icons.Default.Settings
+                Surface(tonalElevation = 3.dp) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AppTab.entries.forEach { item ->
+                            val icon = when (item) {
+                                AppTab.LIVE -> Icons.Default.PlayCircle
+                                AppTab.VIDEO -> Icons.Default.Tv
+                                AppTab.TEXT -> Icons.Default.Article
+                                AppTab.CATALOG -> Icons.Default.LibraryBooks
+                                AppTab.CANDIDATES -> Icons.Default.Search
+                                AppTab.LOGS -> Icons.Default.List
+                                AppTab.SETTINGS -> Icons.Default.Settings
+                            }
+                            TextButton(
+                                onClick = { tab = item },
+                                modifier = Modifier.widthIn(min = 66.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = if (tab == item) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(icon, contentDescription = item.title, modifier = Modifier.size(21.dp))
+                                    Text(item.title, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
                         }
-                        NavigationBarItem(
-                            selected = tab == item,
-                            onClick = { tab = item },
-                            icon = { Icon(icon, contentDescription = item.title) },
-                            label = { Text(item.title) }
-                        )
                     }
                 }
             }
@@ -192,8 +218,16 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     onProbe = vm::probe,
                     onProbeAll = { vm.probeAll(selectedChannel!!.id) },
                     onScan = { vm.scanMirrors(selectedChannel!!.id) },
-                    onPlay = { source -> playerSource = source },
-                    onText = { source -> textSource = source }
+                    onPlay = { source ->
+                        playerFromVideoTab = false
+                        playerSource = source
+                        AppLog.info("Воспроизведение", "Запуск «" + source.label + "» (" + source.kind.label + ").")
+                    },
+                    onText = { source ->
+                        playerFromVideoTab = false
+                        textSource = source
+                        AppLog.info("Расшифровка", "Выбран текстовый эфир «" + source.label + "».")
+                    }
                 )
                 else -> when (tab) {
                     AppTab.LIVE -> ChannelListScreen(
@@ -203,6 +237,17 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         sources = sources,
                         onSelect = { selectedChannel = it }
                     )
+                    AppTab.VIDEO -> VideoHomeScreen(
+                        channels = channels,
+                        sources = sources,
+                        onPlay = { channel, source ->
+                            selectedChannel = channel
+                            playerSource = source
+                            playerFromVideoTab = true
+                            AppLog.info("Видео", "Открыт видеопоток «" + source.label + "» канала «" + channel.name + "».")
+                        }
+                    )
+                    AppTab.LOGS -> LogsScreen()
                     AppTab.CATALOG -> ChannelListScreen(
                         title = "Каталог вещателей",
                         subtitle = "Каналы и их доступные потоки",
@@ -213,7 +258,10 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     AppTab.TEXT -> LiveTextHomeScreen(
                         channels = channels,
                         sources = sources,
-                        onSelect = { textSource = it }
+                        onSelect = {
+                            textSource = it
+                            AppLog.info("Расшифровка", "Выбран текстовый эфир «" + it.label + "».")
+                        }
                     )
                     AppTab.CANDIDATES -> CandidatesScreen(
                         candidates = candidates,

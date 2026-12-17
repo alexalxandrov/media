@@ -35,6 +35,7 @@ import ru.alexalxandrov.media.network.LiveStreamState
 import ru.alexalxandrov.media.speech.LiveTranscriber
 import ru.alexalxandrov.media.speech.SpeechPlayerFactory
 import ru.alexalxandrov.media.speech.TranscriptionStatus
+import ru.alexalxandrov.media.logging.AppLog
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -60,9 +61,28 @@ fun MediaPlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                AppLog.info(
+                    "Воспроизведение",
+                    if (playing) "Поток «" + activeSource.label + "»: воспроизведение началось."
+                    else "Поток «" + activeSource.label + "»: воспроизведение приостановлено."
+                )
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> AppLog.info("Воспроизведение", "Буферизация потока «" + activeSource.label + "».")
+                    Player.STATE_READY -> AppLog.info("Воспроизведение", "Поток «" + activeSource.label + "» готов.")
+                    Player.STATE_ENDED -> AppLog.warning("Воспроизведение", "Поток «" + activeSource.label + "» завершился.")
+                    Player.STATE_IDLE -> Unit
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                AppLog.error(
+                    "Воспроизведение",
+                    "Ошибка потока «" + activeSource.label + "»: " + error.errorCodeName +
+                        " · " + (error.localizedMessage ?: "нет описания")
+                )
                 scope.launch {
                     val remaining = alternatives.filter {
                         it.enabled && it.kind == source.kind && it.id !in triedIds.value
@@ -70,10 +90,14 @@ fun MediaPlayerScreen(
                     var started = false
                     for (next in remaining) {
                         triedIds.value = triedIds.value + next.id
+                        AppLog.info("Воспроизведение", "Пробую резервный источник «" + next.label + "».")
                         val inspection = withContext(Dispatchers.IO) {
                             LiveStreamInspector.inspect(next.url, context)
                         }
-                        if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) continue
+                        if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
+                            AppLog.warning("Воспроизведение", "Резервный адрес «" + next.label + "» оказался записью/VOD.")
+                            continue
+                        }
 
                         activeSource = next
                         liveStatus = when (inspection.state) {
@@ -89,6 +113,7 @@ fun MediaPlayerScreen(
                         break
                     }
                     if (!started) {
+                        AppLog.error("Воспроизведение", "Не удалось запустить основной поток или любой резервный источник.")
                         playbackMessage = "Не найден доступный прямой эфир среди активных источников."
                         onFailed(playbackMessage!!)
                     }
@@ -105,10 +130,12 @@ fun MediaPlayerScreen(
 
     LaunchedEffect(source.id, source.url) {
         playbackMessage = null
+        AppLog.info("Воспроизведение", "Проверяю и запускаю «" + source.label + "»: " + source.url)
         liveStatus = "Проверяю прямой эфир…"
         val inspection = withContext(Dispatchers.IO) {
             LiveStreamInspector.inspect(source.url, context)
         }
+        AppLog.info("Воспроизведение", "Проверка «" + source.label + "»: " + inspection.state.name + " · " + inspection.detail)
         if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
             liveStatus = "ЗАПИСЬ / VOD"
             playbackMessage = inspection.detail + ". Адрес не запущен как прямой эфир."
