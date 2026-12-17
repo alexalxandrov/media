@@ -7,6 +7,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import ru.alexalxandrov.media.network.RoutedHttpDataSourceFactory
 
 @UnstableApi
 object SpeechPlayerFactory {
@@ -24,13 +26,19 @@ object SpeechPlayerFactory {
             ): AudioSink = audioSink
         }
 
-        return ExoPlayer.Builder(context, renderersFactory).build().also { player ->
-            if (audioOnly) {
-                player.trackSelectionParameters = player.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-                    .build()
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(RoutedHttpDataSourceFactory(context))
+
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+            .also { player ->
+                if (audioOnly) {
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                        .build()
+                }
             }
-        }
     }
 }
