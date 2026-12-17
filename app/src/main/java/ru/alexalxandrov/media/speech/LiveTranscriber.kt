@@ -356,7 +356,7 @@ object LiveTranscriber {
                     if (finalText.isNotBlank()) appendFinal(finalText)
                     mutableState.value = mutableState.value.copy(partial = "")
                 } else {
-                    val partialText = parseText(recognizer.partialResult)
+                    val partialText = parseText(recognizer.partialResult, "partial")
                     if (partialText.isNotBlank()) {
                         mutableState.value = mutableState.value.copy(partial = partialText)
                     }
@@ -396,8 +396,12 @@ object LiveTranscriber {
         mutableState.value = current.copy(text = combined, partial = "")
     }
 
-    private fun parseText(json: String): String =
-        runCatching { JSONObject(json).optString("text").trim() }.getOrDefault("")
+    fun clearTranscript() {
+        mutableState.value = mutableState.value.copy(text = "", partial = "")
+    }
+
+    private fun parseText(json: String, field: String = "text"): String =
+        runCatching { JSONObject(json).optString(field).trim() }.getOrDefault("")
 
     private fun modelDirectory(context: Context): File =
         File(context.filesDir, "speech-model/$MODEL_NAME")

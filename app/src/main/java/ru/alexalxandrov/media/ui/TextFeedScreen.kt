@@ -1,121 +1,250 @@
 package ru.alexalxandrov.media.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.alexalxandrov.media.data.StreamSource
-import java.net.HttpURLConnection
-import java.net.URL
+import ru.alexalxandrov.media.network.LiveStreamInspector
+import ru.alexalxandrov.media.network.LiveStreamState
+import ru.alexalxandrov.media.speech.LiveTranscriber
+import ru.alexalxandrov.media.speech.SpeechPlayerFactory
+import ru.alexalxandrov.media.speech.TranscriptionStatus
 
+@OptIn(UnstableApi::class)
 @Composable
-fun TextFeedScreen(source: StreamSource, onBack: () -> Unit) {
-    var text by remember(source.id) { mutableStateOf("Подключение к текстовому потоку…") }
-    var latestText by remember(source.id) { mutableStateOf("") }
-    var initialized by remember(source.id) { mutableStateOf(false) }
-    var autoScroll by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+fun TextFeedScreen(source: StreamSource) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val player = remember(source.id) { SpeechPlayerFactory.create(context, audioOnly = true) }
+    val transcription by LiveTranscriber.state.collectAsState()
     val scroll = rememberScrollState()
+    var isPlaying by remember(source.id) { mutableStateOf(false) }
+    var liveWarning by remember(source.id) { mutableStateOf<String?>(null) }
+    var playbackError by remember(source.id) { mutableStateOf<String?>(null) }
+    var downloadingModel by remember(source.id) { mutableStateOf(false) }
 
-    LaunchedEffect(source.url) {
-        while (true) {
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            LiveTranscriber.stop()
+            player.release()
+        }
+    }
+
+    LaunchedEffect(source.id, source.url) {
+        LiveTranscriber.stop()
+        playbackError = null
+        liveWarning = null
+        val inspection = withContext(Dispatchers.IO) {
+            LiveStreamInspector.inspect(source.url)
+        }
+        if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
+            playbackError = inspection.detail + ". Текстовый эфир не запущен."
+            return@LaunchedEffect
+        }
+        if (inspection.state == LiveStreamState.UNKNOWN) {
+            liveWarning = "Прямой эфир не подтверждён: " + inspection.detail
+        }
+
+        player.setMediaItem(MediaItem.fromUri(source.url))
+        player.prepare()
+        player.playWhenReady = true
+        LiveTranscriber.start(context, source.id + "-text-only")
+    }
+
+    LaunchedEffect(transcription.text, transcription.partial) {
+        scroll.animateScrollTo(scroll.maxValue)
+    }
+
+    fun installModelAndStart() {
+        scope.launch {
+            downloadingModel = true
             try {
-                val body = withContext(Dispatchers.IO) {
-                    val connection = URL(source.url).openConnection() as HttpURLConnection
-                    connection.connectTimeout = 7000
-                    connection.readTimeout = 7000
-                    connection.setRequestProperty("User-Agent", "MediaReceiver/0.1")
-                    try {
-                        connection.inputStream.bufferedReader().use { it.readText() }
-                    } finally {
-                        connection.disconnect()
+                LiveTranscriber.downloadRussianModel(context)
+                if (LiveTranscriber.hasRussianModel(context)) {
+                    LiveTranscriber.start(context, source.id + "-text-only")
+                }
+            } finally {
+                downloadingModel = false
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+        ) {
+            Column(Modifier.padding(17.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(9.dp)
+                            .background(
+                                if (isPlaying) Color(0xFF42B883) else MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(50)
+                            )
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "ТЕКСТОВЫЙ ЭФИР",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (isPlaying) "LIVE" else "ПАУЗА",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(source.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    transcription.statusLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (transcription.status == TranscriptionStatus.DOWNLOADING) {
+                    Spacer(Modifier.height(9.dp))
+                    LinearProgressIndicator(
+                        progress = { transcription.progress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (liveWarning != null) {
+                    Spacer(Modifier.height(7.dp))
+                    Text(liveWarning!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("РАСШИФРОВКА", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { LiveTranscriber.clearTranscript() }) {
+                Icon(Icons.Default.DeleteSweep, contentDescription = "Очистить расшифровку")
+            }
+        }
+
+        Card(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
+            Column(
+                Modifier.fillMaxSize()
+                    .verticalScroll(scroll)
+                    .padding(horizontal = 18.dp, vertical = 17.dp)
+            ) {
+                if (transcription.text.isBlank() && transcription.partial.isBlank()) {
+                    Text(
+                        "Речь из выбранного радио- или телеканала появится здесь автоматически.",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, lineHeight = 30.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        transcription.text.takeLast(32_000),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp, lineHeight = 30.sp),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (transcription.partial.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            transcription.partial,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 19.sp,
+                                lineHeight = 30.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
-                latestText = mergeTranscript(text.takeIf { initialized }.orEmpty(), cleanTranscript(body))
-                if (!initialized) {
-                    text = latestText
-                    initialized = true
-                }
-                error = null
-            } catch (exception: Exception) {
-                error = exception.localizedMessage ?: "Не удалось загрузить текст"
             }
-            delay(5000)
         }
-    }
 
-    LaunchedEffect(latestText) {
-        if (!initialized || latestText.isBlank() || latestText == text) return@LaunchedEffect
-        val suffix = latestText.removePrefix(text)
-        if (suffix.isNotEmpty()) {
-            suffix.chunked(6).forEach { chunk ->
-                text = (text + chunk).takeLast(40_000)
-                delay(18)
+        if (transcription.status == TranscriptionStatus.NEEDS_MODEL ||
+            (transcription.status == TranscriptionStatus.ERROR && !LiveTranscriber.hasRussianModel(context))
+        ) {
+            Spacer(Modifier.height(9.dp))
+            Button(
+                onClick = ::installModelAndStart,
+                enabled = !downloadingModel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (downloadingModel) "Загружаю модель…" else "Скачать русскую модель · 45 МБ")
             }
-        } else if (latestText.length > text.length) {
-            text = latestText.takeLast(40_000)
+        } else if (transcription.status == TranscriptionStatus.ERROR) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                transcription.error ?: "Ошибка распознавания",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+            OutlinedButton(
+                onClick = { LiveTranscriber.start(context, source.id + "-text-only") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Повторить распознавание") }
         }
-    }
 
-    LaunchedEffect(text, autoScroll) {
-        if (autoScroll) scroll.animateScrollTo(scroll.maxValue)
-    }
+        if (playbackError != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(playbackError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(Modifier.weight(1f)) {
-                Text(source.label, style = MaterialTheme.typography.titleMedium)
-                Text("Живой текст · обновление каждые 5 секунд", style = MaterialTheme.typography.labelSmall)
-            }
-            IconButton(onClick = { autoScroll = !autoScroll }) {
-                Icon(Icons.Default.VerticalAlignBottom, contentDescription = if (autoScroll) "Остановить автопрокрутку" else "Включить автопрокрутку")
-            }
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = { if (player.isPlaying) player.pause() else player.play() },
+            enabled = player.mediaItemCount > 0,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (isPlaying) "Пауза" else "Продолжить")
         }
-        if (error != null) {
-            Text(error!!, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
-        }
+        Spacer(Modifier.height(5.dp))
         Text(
-            text,
-            Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 18.dp, vertical = 10.dp),
-            style = MaterialTheme.typography.bodyLarge
+            "Распознавание выполняется на телефоне. Модель скачивается один раз; микрофон и облачная передача звука не используются.",
+            style = MaterialTheme.typography.labelSmall,
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth()
         )
     }
-}
-
-private fun mergeTranscript(previous: String, incoming: String): String {
-    if (previous.isBlank()) return incoming.takeLast(40_000)
-    if (incoming.startsWith(previous)) return incoming.takeLast(40_000)
-    if (previous.startsWith(incoming)) return previous.takeLast(40_000)
-
-    val maxOverlap = minOf(previous.length, incoming.length, 2000)
-    for (size in maxOverlap downTo 1) {
-        if (previous.takeLast(size) == incoming.take(size)) {
-            return (previous + incoming.drop(size)).takeLast(40_000)
-        }
-    }
-    return (previous + "\n" + incoming).takeLast(40_000)
-}
-
-private fun cleanTranscript(raw: String): String {
-    return raw.lineSequence()
-        .filterNot { line ->
-            val value = line.trim()
-            value.isBlank() ||
-                value.equals("WEBVTT", true) ||
-                value.matches(Regex("\\d{2}:\\d{2}:\\d{2}[.,]\\d{3} -->.*")) ||
-                value.matches(Regex("\\d{2}:\\d{2}[.,]\\d{3} -->.*")) ||
-                value.matches(Regex("\\d+"))
-        }
-        .joinToString("\n")
-        .trim()
-        .ifBlank { "Текстовый поток пока не содержит новых фрагментов." }
 }

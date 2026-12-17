@@ -170,14 +170,13 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     MediaPlayerScreen(
                         source = playerSource!!,
                         alternatives = playbackSources,
-                        onFailed = {
-                            scope.launch { snackbar.showSnackbar("Все активные источники этого типа завершились ошибкой") }
+                        onFailed = { reason ->
+                            scope.launch { snackbar.showSnackbar(reason) }
                         }
                     )
                 }
                 textSource != null -> TextFeedScreen(
-                    source = textSource!!,
-                    onBack = { textSource = null }
+                    source = textSource!!
                 )
                 selectedChannel != null -> ChannelDetailScreen(
                     channel = selectedChannel!!,
@@ -429,10 +428,8 @@ private fun SourceCard(
                     Button(onClick = onPlay, enabled = source.enabled) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null); Text(if (source.kind == StreamKind.TV) "Смотреть" else "Слушать")
                     }
-                }
-                if (source.kind == StreamKind.TEXT) {
                     OutlinedButton(onClick = onText, enabled = source.enabled) {
-                        Icon(Icons.Default.Subject, contentDescription = null); Text("Открыть текст")
+                        Icon(Icons.Default.Subject, contentDescription = null); Text("Только текст")
                     }
                 }
             }
@@ -582,13 +579,13 @@ private fun SourceEditorDialog(
                 OutlinedTextField(label, { label = it }, label = { Text("Название") }, singleLine = true)
                 OutlinedTextField(url, { url = it }, label = { Text("URL потока") }, placeholder = { Text("https://…") })
                 Text("Тип источника", style = MaterialTheme.typography.labelMedium)
-                StreamKind.entries.forEach { option ->
+                StreamKind.entries.filter { it != StreamKind.TEXT }.forEach { option ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = kind == option, onClick = { kind = option })
                         Text(option.label)
                     }
                 }
-                Text("Принимаются только HTTP(S). Для текста подходят WebVTT и SRT.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Принимаются HTTP(S) потоки TV или RADIO. Текст распознаётся из их звука автоматически.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { Button(onClick = { onSave(label, url, kind) }) { Text("Сохранить") } },

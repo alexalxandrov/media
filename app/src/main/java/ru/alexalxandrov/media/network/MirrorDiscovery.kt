@@ -90,8 +90,22 @@ class MirrorDiscovery {
             }
         }
 
+        val liveCandidates = mutableListOf<MirrorCandidate>()
+        var vodSkipped = 0
+        for (candidate in candidates.values.take(MAX_LIVE_CHECKS)) {
+            val inspection = LiveStreamInspector.inspect(candidate.url)
+            if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
+                vodSkipped++
+            } else {
+                liveCandidates += candidate
+            }
+        }
+        if (vodSkipped > 0) {
+            errors += "Отброшено записей/VOD: $vodSkipped"
+        }
+
         DiscoveryReport(
-            candidates = candidates.values.toList(),
+            candidates = liveCandidates,
             searchRequests = providerResults.size,
             resultPagesVisited = hits.size,
             feedsScanned = feedsScanned,
@@ -388,6 +402,7 @@ class MirrorDiscovery {
     private companion object {
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 MediaReceiver/0.2"
         const val MAX_RESULT_PAGES = 6
+        const val MAX_LIVE_CHECKS = 24
         const val MAX_MEDIA_URLS_PER_PAGE = 40
         val AUDIO_EXTENSIONS = setOf("mp3", "aac", "ogg", "opus", "m4a")
         val VIDEO_EXTENSIONS = setOf("m3u8", "mpd")
