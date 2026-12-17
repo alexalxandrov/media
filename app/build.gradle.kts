@@ -56,6 +56,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.work:work-runtime-ktx:2.11.1")
     implementation("org.jsoup:jsoup:1.18.3")
+    implementation("com.alphacephei:vosk-android:0.3.75")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
