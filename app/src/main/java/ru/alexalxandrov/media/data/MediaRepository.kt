@@ -27,6 +27,9 @@ class MediaRepository(context: Context) {
     suspend fun deleteFeed(id: String) = withContext(Dispatchers.IO) {
         database.deleteFeed(id)
     }
+    suspend fun setFeedEnabled(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        database.updateFeedEnabled(id, enabled)
+    }
     suspend fun acceptCandidate(id: String) = withContext(Dispatchers.IO) {
         database.acceptCandidate(id)
     }

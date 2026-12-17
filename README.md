@@ -6,14 +6,15 @@
 
 - Native Kotlin + Jetpack Compose application.
 - Local SQLite catalogue with separate records for broadcasters, stream sources, discovery feeds and mirror candidates.
-- Per-broadcaster source manager: add, edit, remove, enable/disable, inspect status and change priority.
+- Per-broadcaster source manager: add, edit, remove, enable/disable, inspect status and change priority (buttons or long-press drag).
+- Discovery feeds can be enabled, disabled and removed independently.
 - Source types are independent: TV, radio and text/subtitles.
 - HTTP(S) probe with response code, MIME type, latency and protected/offline states.
 - Mirror discovery from user-configured RSS, Atom and HTML feeds.
 - Versioned shared catalogue fetched from this repository with a CDN fallback; imported URLs remain review-only candidates.
 - New links are placed in a review queue. The app never silently activates a discovered mirror.
 - Background discovery and shared-catalogue refresh run every 12 hours while Android reports a network connection.
-- ExoPlayer / Media3 playback with fallback to the next enabled source of the same media type.
+- ExoPlayer / Media3 playback with fallback to the next enabled source of the same media type; radio uses an audio-only control screen.
 - Text mode polls a configured WebVTT/SRT-compatible endpoint and supports automatic scrolling.
 - The app uses Android's current system network route. If the user has already enabled a VPN or an Orbot VPN-mode connection, app traffic follows that route.
 

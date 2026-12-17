@@ -188,6 +188,7 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         busy = busy,
                         onAddFeed = { showAddFeed = true },
                         onDeleteFeed = vm::deleteFeed,
+                        onToggleFeed = vm::toggleFeed,
                         onScan = { vm.scanMirrors() },
                         onProbeAll = { vm.probeAll() },
                         onCatalogUpdate = vm::updateCatalog
@@ -452,6 +453,7 @@ private fun SettingsScreen(
     busy: Boolean,
     onAddFeed: () -> Unit,
     onDeleteFeed: (DiscoveryFeed) -> Unit,
+    onToggleFeed: (DiscoveryFeed, Boolean) -> Unit,
     onScan: () -> Unit,
     onProbeAll: () -> Unit,
     onCatalogUpdate: () -> Unit
@@ -486,6 +488,7 @@ private fun SettingsScreen(
                             Text(feed.url, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(if (feed.enabled) "Включена · проверяется каждые 12 часов" else "Отключена", style = MaterialTheme.typography.labelSmall)
                         }
+                        Switch(checked = feed.enabled, onCheckedChange = { onToggleFeed(feed, it) })
                         IconButton(onClick = { onDeleteFeed(feed) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Удалить ленту")
                         }

@@ -20,6 +20,8 @@ import java.net.URL
 @Composable
 fun TextFeedScreen(source: StreamSource, onBack: () -> Unit) {
     var text by remember(source.id) { mutableStateOf("Подключение к текстовому потоку…") }
+    var latestText by remember(source.id) { mutableStateOf("") }
+    var initialized by remember(source.id) { mutableStateOf(false) }
     var autoScroll by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
@@ -38,12 +40,29 @@ fun TextFeedScreen(source: StreamSource, onBack: () -> Unit) {
                         connection.disconnect()
                     }
                 }
-                text = cleanTranscript(body)
+                latestText = mergeTranscript(text.takeIf { initialized }.orEmpty(), cleanTranscript(body))
+                if (!initialized) {
+                    text = latestText
+                    initialized = true
+                }
                 error = null
             } catch (exception: Exception) {
                 error = exception.localizedMessage ?: "Не удалось загрузить текст"
             }
             delay(5000)
+        }
+    }
+
+    LaunchedEffect(latestText) {
+        if (!initialized || latestText.isBlank() || latestText == text) return@LaunchedEffect
+        val suffix = latestText.removePrefix(text)
+        if (suffix.isNotEmpty()) {
+            suffix.chunked(6).forEach { chunk ->
+                text = (text + chunk).takeLast(40_000)
+                delay(18)
+            }
+        } else if (latestText.length > text.length) {
+            text = latestText.takeLast(40_000)
         }
     }
 
@@ -72,17 +91,31 @@ fun TextFeedScreen(source: StreamSource, onBack: () -> Unit) {
     }
 }
 
+private fun mergeTranscript(previous: String, incoming: String): String {
+    if (previous.isBlank()) return incoming.takeLast(40_000)
+    if (incoming.startsWith(previous)) return incoming.takeLast(40_000)
+    if (previous.startsWith(incoming)) return previous.takeLast(40_000)
+
+    val maxOverlap = minOf(previous.length, incoming.length, 2000)
+    for (size in maxOverlap downTo 1) {
+        if (previous.takeLast(size) == incoming.take(size)) {
+            return (previous + incoming.drop(size)).takeLast(40_000)
+        }
+    }
+    return (previous + "\n" + incoming).takeLast(40_000)
+}
+
 private fun cleanTranscript(raw: String): String {
     return raw.lineSequence()
         .filterNot { line ->
             val value = line.trim()
             value.isBlank() ||
                 value.equals("WEBVTT", true) ||
-                value.matches(Regex("\\d{2}:\\d{2}:\\d{2}\\.\\d{3} -->.*")) ||
-                value.matches(Regex("\\d{2}:\\d{2}\\.\\d{3} -->.*")) ||
+                value.matches(Regex("\\d{2}:\\d{2}:\\d{2}[.,]\\d{3} -->.*")) ||
+                value.matches(Regex("\\d{2}:\\d{2}[.,]\\d{3} -->.*")) ||
                 value.matches(Regex("\\d+"))
         }
         .joinToString("\n")
         .trim()
-        .ifBlank { "Текстовый поток пока не содержит распознанных фрагментов." }
+        .ifBlank { "Текстовый поток пока не содержит новых фрагментов." }
 }

@@ -137,6 +137,13 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleFeed(feed: DiscoveryFeed, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setFeedEnabled(feed.id, enabled)
+            refresh()
+        }
+    }
+
     fun probe(source: StreamSource) {
         viewModelScope.launch {
             _busy.value = true

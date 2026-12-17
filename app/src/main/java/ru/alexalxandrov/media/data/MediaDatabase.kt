@@ -141,6 +141,12 @@ class MediaDatabase(context: Context) :
     }
 
     @Synchronized
+    fun updateFeedEnabled(id: String, enabled: Boolean) {
+        val values = ContentValues().apply { put("enabled", if (enabled) 1 else 0) }
+        writableDatabase.update("discovery_feeds", values, "id=?", arrayOf(id))
+    }
+
+    @Synchronized
     fun allCandidates(): List<MirrorCandidate> = readableDatabase.rawQuery(
         "SELECT * FROM candidates ORDER BY discovered_at DESC", null
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toCandidate()) } }
