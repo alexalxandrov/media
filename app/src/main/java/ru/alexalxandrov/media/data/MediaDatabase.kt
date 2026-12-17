@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
 class MediaDatabase(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "media.db", null, 2) {
+    SQLiteOpenHelper(context.applicationContext, "media.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
@@ -53,6 +53,7 @@ class MediaDatabase(context: Context) :
         """.trimIndent())
         db.execSQL("CREATE INDEX cached_articles_date ON cached_articles(published_at DESC)")
         seedChannels(db)
+        seedBuiltInSources(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -71,25 +72,51 @@ class MediaDatabase(context: Context) :
             """.trimIndent())
             db.execSQL("CREATE INDEX IF NOT EXISTS cached_articles_date ON cached_articles(published_at DESC)")
         }
+        if (oldVersion < 3) {
+            db.execSQL("UPDATE channels SET enabled=CASE WHEN id IN ('tvrain','radiosvoboda') THEN 1 ELSE 0 END")
+            seedBuiltInSources(db)
+        }
     }
 
     private fun seedChannels(db: SQLiteDatabase) {
         val channels = listOf(
             MediaChannel("tvrain", "Дождь", "Русскоязычный телеканал и новостное медиа", "https://tvrain.tv/", listOf("tvrain.tv")),
-            MediaChannel("currenttime", "Настоящее Время", "Международный русскоязычный телеканал", "https://www.currenttime.tv/", listOf("currenttime.tv")),
-            MediaChannel("radiosvoboda", "Радио Свобода", "Русскоязычное радио и редакция", "https://www.svoboda.org/", listOf("svoboda.org")),
-            MediaChannel("dwru", "DW на русском", "Немецкий международный вещатель", "https://www.dw.com/ru/", listOf("dw.com")),
-            MediaChannel("rtvi", "RTVI", "Международный русскоязычный телеканал", "https://rtvi.com/", listOf("rtvi.com")),
-            MediaChannel("belsat", "Belsat", "Белорусский независимый вещатель", "https://belsat.eu/ru/", listOf("belsat.eu"))
+            MediaChannel("radiosvoboda", "Радио Свобода", "Русскоязычное радио и редакция", "https://www.svoboda.org/", listOf("svoboda.org"))
         )
         channels.forEach { channel ->
             db.insertWithOnConflict("channels", null, channel.toValues(), SQLiteDatabase.CONFLICT_IGNORE)
         }
     }
 
+    private fun seedBuiltInSources(db: SQLiteDatabase) {
+        val defaults = listOf(
+            StreamSource(
+                channelId = "tvrain",
+                label = "Дождь · основной HLS",
+                url = "https://wl.tvrain.tv/transcode/ngrp:ses_all/playlist.m3u8",
+                kind = StreamKind.TV,
+                priority = 1,
+                enabled = true,
+                origin = SourceOrigin.BUILTIN
+            ),
+            StreamSource(
+                channelId = "radiosvoboda",
+                label = "Радио Свобода · HLS аудио",
+                url = "https://rfe-ingest.akamaized.net/hls/live/2035254/axia04/playlist.m3u8",
+                kind = StreamKind.RADIO,
+                priority = 1,
+                enabled = true,
+                origin = SourceOrigin.BUILTIN
+            )
+        )
+        defaults.forEach { source ->
+            db.insertWithOnConflict("sources", null, source.toValues(), SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
     @Synchronized
     fun allChannels(): List<MediaChannel> = readableDatabase.rawQuery(
-        "SELECT * FROM channels ORDER BY name COLLATE NOCASE", null
+        "SELECT * FROM channels WHERE enabled=1 ORDER BY name COLLATE NOCASE", null
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toChannel()) } }
 
     @Synchronized
@@ -154,7 +181,7 @@ class MediaDatabase(context: Context) :
 
     @Synchronized
     fun allFeeds(): List<DiscoveryFeed> = readableDatabase.rawQuery(
-        "SELECT * FROM discovery_feeds ORDER BY channel_id", null
+        "SELECT discovery_feeds.* FROM discovery_feeds INNER JOIN channels ON channels.id=discovery_feeds.channel_id WHERE channels.enabled=1 ORDER BY channel_id", null
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toFeed()) } }
 
     @Synchronized
@@ -177,7 +204,7 @@ class MediaDatabase(context: Context) :
 
     @Synchronized
     fun allCandidates(): List<MirrorCandidate> = readableDatabase.rawQuery(
-        "SELECT * FROM candidates ORDER BY discovered_at DESC", null
+        "SELECT candidates.* FROM candidates INNER JOIN channels ON channels.id=candidates.channel_id WHERE channels.enabled=1 ORDER BY discovered_at DESC", null
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.toCandidate()) } }
 
     @Synchronized

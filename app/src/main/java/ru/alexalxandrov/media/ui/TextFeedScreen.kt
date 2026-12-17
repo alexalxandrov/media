@@ -64,7 +64,7 @@ fun TextFeedScreen(source: StreamSource) {
         playbackError = null
         liveWarning = null
         val inspection = withContext(Dispatchers.IO) {
-            LiveStreamInspector.inspect(source.url)
+            LiveStreamInspector.inspect(source.url, context)
         }
         if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
             playbackError = inspection.detail + ". Текстовый эфир не запущен."

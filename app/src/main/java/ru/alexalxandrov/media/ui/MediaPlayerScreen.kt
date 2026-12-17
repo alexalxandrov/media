@@ -71,7 +71,7 @@ fun MediaPlayerScreen(
                     for (next in remaining) {
                         triedIds.value = triedIds.value + next.id
                         val inspection = withContext(Dispatchers.IO) {
-                            LiveStreamInspector.inspect(next.url)
+                            LiveStreamInspector.inspect(next.url, context)
                         }
                         if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) continue
 
@@ -107,7 +107,7 @@ fun MediaPlayerScreen(
         playbackMessage = null
         liveStatus = "Проверяю прямой эфир…"
         val inspection = withContext(Dispatchers.IO) {
-            LiveStreamInspector.inspect(source.url)
+            LiveStreamInspector.inspect(source.url, context)
         }
         if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
             liveStatus = "ЗАПИСЬ / VOD"

@@ -32,7 +32,6 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
     val sources by vm.sources.collectAsState()
     val feeds by vm.feeds.collectAsState()
     val candidates by vm.candidates.collectAsState()
-    val articles by vm.articles.collectAsState()
     val message by vm.message.collectAsState()
     val busy by vm.busy.collectAsState()
     val context = LocalContext.current
@@ -81,7 +80,6 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
     var selectedChannel by remember { mutableStateOf<MediaChannel?>(null) }
     var playerSource by remember { mutableStateOf<StreamSource?>(null) }
     var textSource by remember { mutableStateOf<StreamSource?>(null) }
-    var selectedArticle by remember { mutableStateOf<CachedArticle?>(null) }
     var showAddFeed by remember { mutableStateOf(false) }
 
     LaunchedEffect(message) {
@@ -106,7 +104,6 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     Column {
                         Text(
                             when {
-                                selectedArticle != null -> selectedArticle!!.title
                                 playerSource != null -> playerSource!!.label
                                 textSource != null -> "Текстовый эфир"
                                 selectedChannel != null -> selectedChannel!!.name
@@ -123,10 +120,9 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                     }
                 },
                 navigationIcon = {
-                    if (selectedArticle != null || selectedChannel != null || playerSource != null || textSource != null) {
+                    if (selectedChannel != null || playerSource != null || textSource != null) {
                         IconButton(onClick = {
                             when {
-                                selectedArticle != null -> selectedArticle = null
                                 playerSource != null || textSource != null -> {
                                     playerSource = null
                                     textSource = null
@@ -149,7 +145,7 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            if (selectedChannel == null && playerSource == null && textSource == null && selectedArticle == null) {
+            if (selectedChannel == null && playerSource == null && textSource == null) {
                 NavigationBar {
                     AppTab.entries.forEach { item ->
                         val icon = when (item) {
@@ -172,13 +168,6 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
-                selectedArticle != null -> {
-                    ArticleReaderScreen(
-                        article = selectedArticle!!,
-                        channelName = channels.firstOrNull { it.id == selectedArticle!!.channelId }?.name
-                            ?: selectedArticle!!.channelId
-                    )
-                }
                 playerSource != null -> {
                     MediaPlayerScreen(
                         source = playerSource!!,
@@ -221,12 +210,10 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         sources = sources,
                         onSelect = { selectedChannel = it }
                     )
-                    AppTab.TEXT -> ContentLibraryScreen(
+                    AppTab.TEXT -> LiveTextHomeScreen(
                         channels = channels,
-                        articles = articles,
-                        busy = busy,
-                        onSync = { vm.syncContent() },
-                        onOpen = { selectedArticle = it }
+                        sources = sources,
+                        onSelect = { textSource = it }
                     )
                     AppTab.CANDIDATES -> CandidatesScreen(
                         candidates = candidates,
@@ -235,7 +222,7 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         onReject = vm::rejectCandidate,
                         onProbe = { candidate ->
                             scope.launch {
-                                val result = ru.alexalxandrov.media.network.SourceProbe.check(candidate.url)
+                                val result = ru.alexalxandrov.media.network.SourceProbe.check(candidate.url, context)
                                 snackbar.showSnackbar("${result.status.label}: ${result.message}")
                             }
                         }
@@ -251,8 +238,7 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         onImportSources = { importSourcesLauncher.launch(arrayOf("application/json", "text/json")) },
                         onScan = { vm.scanMirrors() },
                         onProbeAll = { vm.probeAll() },
-                        onCatalogUpdate = vm::updateCatalog,
-                        onSyncContent = { vm.syncContent() }
+                        onCatalogUpdate = vm::updateCatalog
                     )
                 }
             }
@@ -517,13 +503,12 @@ private fun SettingsScreen(
     onImportSources: () -> Unit,
     onScan: () -> Unit,
     onProbeAll: () -> Unit,
-    onCatalogUpdate: () -> Unit,
-    onSyncContent: () -> Unit
+    onCatalogUpdate: () -> Unit
 ) {
     val names = channels.associate { it.id to it.name }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Сеть и обнаружение", style = MaterialTheme.typography.headlineSmall)
-        Text("Приложение использует системный маршрут Android. Уже включённый VPN проходит автоматически; Tor можно использовать через VPN-режим Orbot.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Каждый сетевой запрос сначала пробует доступные физические сети напрямую, затем системный маршрут (включая VPN/Orbot). VPN не отключается.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onScan, enabled = !busy) { Icon(Icons.Default.Search, contentDescription = null); Text("Искать сейчас") }
@@ -533,11 +518,6 @@ private fun SettingsScreen(
             Icon(Icons.Default.CloudDownload, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text("Обновить общий каталог зеркал")
-        }
-        OutlinedButton(onClick = onSyncContent, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Article, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("Загрузить тексты всех вещателей в приложение")
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onExportSources, modifier = Modifier.weight(1f)) {
@@ -561,7 +541,7 @@ private fun SettingsScreen(
             Text("Ленты обнаружения", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = onAddFeed) { Icon(Icons.Default.Add, contentDescription = "Добавить ленту") }
         }
-        Text("Поиск использует Bing, DuckDuckGo, Google News RSS, Яндекс и Jina Search, а для чтения заблокированных страниц пробует Jina Reader. Резервный сервис получает запрос и URL публичной страницы; загруженные тексты остаются внутри Media.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Поиск выполняется отдельно для Дождя и Радио Свобода через Bing, DuckDuckGo, Google News RSS, Яндекс и Jina Search. Прямое подключение пробуется раньше VPN/Tor-маршрута. Найденные URL остаются кандидатами до проверки.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(feeds, key = { it.id }) { feed ->

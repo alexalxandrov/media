@@ -1,16 +1,19 @@
 package ru.alexalxandrov.media.network
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 import ru.alexalxandrov.media.data.DiscoveryFeed
 import ru.alexalxandrov.media.data.MediaChannel
 import ru.alexalxandrov.media.data.MirrorCandidate
 import ru.alexalxandrov.media.data.StreamKind
+import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -24,7 +27,14 @@ data class DiscoveryReport(
     val errors: List<String>
 )
 
-class MirrorDiscovery {
+/**
+ * Direct-first discovery: every search-engine and page request tries non-VPN Android
+ * networks first, then the normal system route (including an enabled VPN/Orbot).
+ *
+ * Search is intentionally broad. Search-result snippets are not required to contain
+ * the exact channel name; the page itself is checked before extracting stream URLs.
+ */
+class MirrorDiscovery(private val context: Context) {
     private data class SearchHit(
         val url: String,
         val title: String,
@@ -45,292 +55,219 @@ class MirrorDiscovery {
         val candidates = linkedMapOf<String, MirrorCandidate>()
         val errors = mutableListOf<String>()
         builtInCandidates(channel).forEach { candidates.putIfAbsent(it.url, it) }
-        val query = searchQuery(channel)
+
+        val queries = searchQueries(channel)
+        val requests = listOf(
+            "Bing RSS" to { q: String -> searchBing(q) },
+            "DuckDuckGo" to { q: String -> searchDuckDuckGo(q) },
+            "Google News RSS" to { q: String -> searchGoogleNews(q) },
+            "Yandex" to { q: String -> searchYandex(q, channel) },
+            "Jina Search" to { q: String -> searchJina(q) }
+        )
 
         val providerResults = coroutineScope {
-            listOf(
-                async {
-                    runCatching { searchBing(query) }.fold(
-                        { ProviderResult("Bing RSS", it) },
-                        { ProviderResult("Bing RSS", emptyList(), shortError(it)) }
-                    )
-                },
-                async {
-                    runCatching { searchDuckDuckGo(query) }.fold(
-                        { ProviderResult("DuckDuckGo HTML", it) },
-                        { ProviderResult("DuckDuckGo HTML", emptyList(), shortError(it)) }
-                    )
-                },
-                async {
-                    runCatching { searchJina(query) }.fold(
-                        { ProviderResult("Jina Search", it) },
-                        { ProviderResult("Jina Search", emptyList(), shortError(it)) }
-                    )
-                },
-                async {
-                    runCatching { searchGoogleNews(query) }.fold(
-                        { ProviderResult("Google News RSS", it) },
-                        { ProviderResult("Google News RSS", emptyList(), shortError(it)) }
-                    )
-                },
-                async {
-                    runCatching { searchYandex(query, channel) }.fold(
-                        { ProviderResult("Yandex", it) },
-                        { ProviderResult("Yandex", emptyList(), shortError(it)) }
-                    )
+            requests.flatMap { (engine, search) ->
+                queries.take(2).map { query ->
+                    async {
+                        runCatching { search(query) }.fold(
+                            { ProviderResult(engine, it) },
+                            { ProviderResult(engine, emptyList(), shortError(it)) }
+                        )
+                    }
                 }
-            ).awaitAll()
+            }.awaitAll()
         }
-
         providerResults.forEach { result ->
-            result.error?.let { errors += "${result.engine}: $it" }
+            result.error?.let { errors += result.engine + ": " + it }
         }
 
         val hits = (builtInPages(channel) + providerResults.flatMap { it.hits })
-            .filter { isRelevant(it.title + " " + it.snippet + " " + it.url, channel) }
             .distinctBy { it.url }
             .take(MAX_RESULT_PAGES)
 
         val pageCandidates = coroutineScope {
-            hits.map { hit ->
-                async { scanSearchHit(hit, channel) }
-            }.awaitAll()
+            hits.map { hit -> async { scanSearchHit(hit, channel) } }.awaitAll()
         }
         pageCandidates.flatten().forEach { candidates.putIfAbsent(it.url, it) }
 
         var feedsScanned = 0
         feeds.filter { it.enabled && it.channelId == channel.id }.forEach { feed ->
             feedsScanned++
-            val feedResult = runCatching { scanConfiguredFeed(feed, channel) }
-            feedResult.onSuccess { found ->
-                found.forEach { candidates.putIfAbsent(it.url, it) }
-            }.onFailure {
-                errors += "Лента ${feed.url}: ${shortError(it)}"
-            }
+            runCatching { scanConfiguredFeed(feed, channel) }
+                .onSuccess { found -> found.forEach { candidates.putIfAbsent(it.url, it) } }
+                .onFailure { errors += "Лента " + feed.url + ": " + shortError(it) }
         }
 
         val liveCandidates = mutableListOf<MirrorCandidate>()
         var vodSkipped = 0
         for (candidate in candidates.values.take(MAX_LIVE_CHECKS)) {
-            val inspection = LiveStreamInspector.inspect(candidate.url)
+            val inspection = LiveStreamInspector.inspect(candidate.url, context)
             if (inspection.state == LiveStreamState.VIDEO_ON_DEMAND) {
                 vodSkipped++
             } else {
-                liveCandidates += candidate
+                liveCandidates += candidate.copy(
+                    reason = candidate.reason + " Проверка: " + inspection.detail
+                )
             }
         }
-        if (vodSkipped > 0) {
-            errors += "Отброшено записей/VOD: $vodSkipped"
-        }
+        if (vodSkipped > 0) errors += "Отброшено записей/VOD: " + vodSkipped
 
         DiscoveryReport(
             candidates = liveCandidates,
             searchRequests = providerResults.size,
             resultPagesVisited = hits.size,
             feedsScanned = feedsScanned,
-            errors = errors.take(6)
+            errors = errors.distinct().take(8)
         )
     }
 
     suspend fun scan(feed: DiscoveryFeed, channel: MediaChannel): List<MirrorCandidate> =
         scanChannel(channel, listOf(feed)).candidates
 
-    private fun searchQuery(channel: MediaChannel): String {
-        val phrase = when (channel.id) {
-            "tvrain" -> "\"Телеканал Дождь\" OR \"TV Rain\""
-            "currenttime" -> "\"Настоящее Время\" OR \"Current Time TV\""
-            "radiosvoboda" -> "\"Радио Свобода\" OR \"Radio Svoboda\""
-            "dwru" -> "\"DW на русском\" OR \"DW Russian\""
-            "rtvi" -> "\"RTVI\""
-            "belsat" -> "\"Belsat TV\" OR \"Белсат\""
-            else -> "\"${channel.name}\""
-        }
-        return "$phrase (\"прямой эфир\" OR \"смотреть онлайн\" OR live OR stream OR трансляция) (зеркало OR mirror OR m3u8 OR HLS)"
+    private fun searchQueries(channel: MediaChannel): List<String> = when (channel.id) {
+        "tvrain" -> listOf(
+            "\"Дождь\" телеканал смотреть прямой эфир онлайн",
+            "TV Rain live stream HLS m3u8 зеркало",
+            "wl.tvrain.tv playlist m3u8"
+        )
+        "radiosvoboda" -> listOf(
+            "\"Радио Свобода\" прямой эфир слушать онлайн",
+            "Radio Svoboda Russian live audio stream HLS",
+            "Radio Free Europe Russian radio live stream m3u8"
+        )
+        else -> listOf(channel.name + " прямой эфир stream m3u8")
     }
 
     private fun aliases(channel: MediaChannel): List<String> = when (channel.id) {
-        "tvrain" -> listOf("телеканал дождь", "tv rain", "tvrain", "дождь")
-        "currenttime" -> listOf("настоящее время", "current time", "currenttime")
-        "radiosvoboda" -> listOf("радио свобода", "radio svoboda", "radio free europe", "svoboda.org")
-        "dwru" -> listOf("dw на русском", "dw russian", "deutsche welle", "dw.com", "access unlocked")
-        "rtvi" -> listOf("rtvi", "ртви")
-        "belsat" -> listOf("belsat", "белсат")
+        "tvrain" -> listOf("дождь", "tv rain", "tvrain.tv", "wl.tvrain.tv")
+        "radiosvoboda" -> listOf(
+            "радио свобода", "radio svoboda", "radio free europe",
+            "svoboda.org", "rfe-ingest.akamaized.net"
+        )
         else -> listOf(channel.name.lowercase())
     }
 
-    private fun isRelevant(text: String, channel: MediaChannel): Boolean {
-        val normalized = text.lowercase()
+    private fun isRelevant(value: String, channel: MediaChannel): Boolean {
+        val normalized = value.lowercase()
         return aliases(channel).any { normalized.contains(it.lowercase()) }
+    }
+
+    private fun builtInPages(channel: MediaChannel): List<SearchHit> {
+        val pages = when (channel.id) {
+            "tvrain" -> listOf(
+                "https://tvrain.tv/",
+                "https://tvrain.tv/live/"
+            )
+            "radiosvoboda" -> listOf(
+                "https://www.svoboda.org/radio/digitalaudio",
+                "https://www.svoboda.org/t/282.html",
+                "https://www.svoboda.org/rssfeeds"
+            )
+            else -> listOf(channel.website)
+        }
+        return pages.map { address ->
+            SearchHit(address, channel.name + " · официальный эфир", channel.description, "официальная страница")
+        }
+    }
+
+    private fun builtInCandidates(channel: MediaChannel): List<MirrorCandidate> = when (channel.id) {
+        "tvrain" -> listOf(
+            MirrorCandidate(
+                channelId = channel.id,
+                url = "https://wl.tvrain.tv/transcode/ngrp:ses_all/playlist.m3u8",
+                kind = StreamKind.TV,
+                foundFrom = "Публично опубликованный основной HLS-адрес TV Rain",
+                reason = "Кандидат основного потока Дождя. Адрес требует проверки доступности и live."
+            )
+        )
+        "radiosvoboda" -> listOf(
+            MirrorCandidate(
+                channelId = channel.id,
+                url = "https://rfe-ingest.akamaized.net/hls/live/2035254/axia04/playlist.m3u8",
+                kind = StreamKind.RADIO,
+                foundFrom = "Публичный HLS-адрес аудиоэфира Radio Svoboda",
+                reason = "Кандидат аудиопотока Радио Свобода. Адрес требует проверки доступности и live."
+            )
+        )
+        else -> emptyList()
+    }
+
+    private fun searchBing(query: String): List<SearchHit> {
+        val address = "https://www.bing.com/search?format=rss&q=" + encode(query)
+        val document = fetchDocument(address, Parser.xmlParser()) ?: return emptyList()
+        return document.select("item").mapNotNull { item ->
+            val title = item.selectFirst("title")?.text().orEmpty().trim()
+            val link = item.selectFirst("link")?.text().orEmpty().trim()
+            val snippet = item.selectFirst("description")?.text().orEmpty().trim()
+            val clean = safeUrl(link) ?: return@mapNotNull null
+            if (title.isBlank() || isSearchHost(clean)) return@mapNotNull null
+            SearchHit(clean, title, snippet, "Bing RSS")
+        }
     }
 
     private fun searchGoogleNews(query: String): List<SearchHit> {
         val address = "https://news.google.com/rss/search?q=" + encode(query) +
             "&hl=ru&gl=RU&ceid=RU:ru"
-        val document = Jsoup.connect(address)
-            .userAgent(USER_AGENT)
-            .timeout(12_000)
-            .maxBodySize(2_000_000)
-            .ignoreHttpErrors(false)
-            .parser(Parser.xmlParser())
-            .get()
+        val document = fetchDocument(address, Parser.xmlParser()) ?: return emptyList()
         return document.select("item").mapNotNull { item ->
-            val title = item.selectFirst("title")?.text()?.trim().orEmpty()
-            val link = item.selectFirst("link")?.text()?.trim().orEmpty()
-            val description = item.selectFirst("description")?.text()?.trim().orEmpty()
+            val title = item.selectFirst("title")?.text().orEmpty().trim()
+            val link = item.selectFirst("link")?.text().orEmpty().trim()
+            val snippet = item.selectFirst("description")?.text().orEmpty().trim()
             val clean = safeUrl(link) ?: return@mapNotNull null
             if (title.isBlank()) return@mapNotNull null
-            SearchHit(clean, title, description, "Google News RSS")
-        }
-    }
-
-    private fun searchYandex(query: String, channel: MediaChannel): List<SearchHit> {
-        val address = "https://yandex.ru/search/?text=" + encode(query)
-        val document = Jsoup.connect(address)
-            .userAgent(USER_AGENT)
-            .timeout(12_000)
-            .maxBodySize(2_000_000)
-            .ignoreHttpErrors(false)
-            .get()
-        val anchors = document.select(
-            "li.serp-item a[href], .Organic a[href], .serp-list a[href], a.Link[href], a[href]"
-        )
-        return anchors.mapNotNull { anchor ->
-            val raw = anchor.absUrl("href").ifBlank { anchor.attr("href") }
-            val target = unwrapYandex(raw)
-            val clean = safeUrl(target) ?: return@mapNotNull null
-            if (isSearchHost(clean)) return@mapNotNull null
-            val title = anchor.text().trim()
-            if (title.length < 10) return@mapNotNull null
-            val context = anchor.closest("li.serp-item, .Organic, .serp-item")
-                ?.text().orEmpty()
-            if (!isRelevant(title + " " + context + " " + clean, channel)) return@mapNotNull null
-            SearchHit(clean, title.take(200), context.take(500), "Yandex")
-        }.distinctBy { it.url }.take(20)
-    }
-
-    private fun unwrapYandex(raw: String): String {
-        return runCatching {
-            val uri = URI(raw)
-            val host = uri.host.orEmpty().lowercase()
-            if (!host.contains("yandex.")) return@runCatching raw
-            val encoded = uri.rawQuery.orEmpty().split("&")
-                .firstOrNull { it.startsWith("url=") || it.startsWith("target=") }
-                ?.substringAfter("=")
-                ?: return@runCatching raw
-            URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
-        }.getOrDefault(raw)
-    }
-
-    private fun searchJina(query: String): List<SearchHit> {
-        val address = "https://s.jina.ai/" + encode(query)
-        val response = Jsoup.connect(address)
-            .userAgent(USER_AGENT)
-            .timeout(18_000)
-            .maxBodySize(2_500_000)
-            .ignoreHttpErrors(false)
-            .get()
-        val text = response.text()
-        val lines = text.lines()
-        val urls = Regex("""https?://[^\s<>()]+""", RegexOption.IGNORE_CASE)
-            .findAll(text)
-            .map { it.value.trimEnd('.', ',', ';', ':', ')', ']', '"') }
-            .filter { safeUrl(it) != null && !isSearchHost(it) && !it.contains("jina.ai") }
-            .distinct()
-            .take(30)
-            .toList()
-
-        return urls.map { url ->
-            val lineIndex = lines.indexOfFirst { it.contains(url) }
-            val title = if (lineIndex > 0) lines[lineIndex - 1].trim().take(180) else url
-            val snippet = if (lineIndex >= 0) lines[lineIndex].trim().take(500) else ""
-            SearchHit(url, title, snippet, "Jina Search")
-        }
-    }
-
-    private fun builtInPages(channel: MediaChannel): List<SearchHit> {
-        val pages = when (channel.id) {
-            "tvrain" -> listOf("https://tvrain.tv/live/")
-            "currenttime" -> listOf("https://www.currenttime.tv/p/6018.html")
-            "radiosvoboda" -> listOf("https://www.svoboda.org/rssfeeds")
-            "dwru" -> listOf("https://static.dw.com/display/25/11/access-unlocked/ru/index.html")
-            "rtvi" -> listOf("https://rtvi.com/")
-            "belsat" -> listOf("https://belsat.eu/ru/")
-            else -> listOf(channel.website)
-        }
-        return pages.map { url ->
-            SearchHit(
-                url = url,
-                title = channel.name + " · официальная страница",
-                snippet = channel.description + " официальная страница / лента",
-                engine = "официальный источник"
-            )
-        }
-    }
-
-    private fun builtInCandidates(channel: MediaChannel): List<MirrorCandidate> {
-        if (channel.id != "currenttime") return emptyList()
-        return listOf(
-            MirrorCandidate(
-                channelId = channel.id,
-                url = "https://rfe-ingest.akamaized.net/hls/live/2033043/tvmc05/master.m3u8",
-                kind = StreamKind.TV,
-                foundFrom = "Официальная страница Current Time · HLS primary",
-                reason = "Официальный основной HLS-поток телеканала. Проверить доступность и live."
-            ),
-            MirrorCandidate(
-                channelId = channel.id,
-                url = "https://rfe-ingest.akamaized.net/hls/live/2033043/tvmc05/playlist.m3u8",
-                kind = StreamKind.TV,
-                foundFrom = "Официальная страница Current Time · HLS primary",
-                reason = "Официальный основной HLS-поток телеканала. Проверить доступность и live."
-            ),
-            MirrorCandidate(
-                channelId = channel.id,
-                url = "https://rfe-ingest.akamaized.net/hls/live/2033043-b/tvmc05/playlist.m3u8",
-                kind = StreamKind.TV,
-                foundFrom = "Официальная страница Current Time · HLS backup",
-                reason = "Официальный резервный HLS-поток телеканала. Проверить доступность и live."
-            )
-        )
-    }
-
-    private fun searchBing(query: String): List<SearchHit> {
-        val url = "https://www.bing.com/search?format=rss&q=${encode(query)}"
-        val document = Jsoup.connect(url)
-            .userAgent(USER_AGENT)
-            .timeout(10_000)
-            .maxBodySize(1_500_000)
-            .ignoreHttpErrors(false)
-            .parser(Parser.xmlParser())
-            .get()
-
-        return document.select("item").mapNotNull { item ->
-            val link = item.selectFirst("link")?.text()?.trim().orEmpty()
-            val title = item.selectFirst("title")?.text()?.trim().orEmpty()
-            val snippet = item.selectFirst("description")?.text()?.trim().orEmpty()
-            val clean = safeUrl(link) ?: return@mapNotNull null
-            if (isSearchHost(clean)) return@mapNotNull null
-            SearchHit(clean, title, snippet, "Bing RSS")
+            SearchHit(clean, title, snippet, "Google News RSS")
         }
     }
 
     private fun searchDuckDuckGo(query: String): List<SearchHit> {
-        val url = "https://html.duckduckgo.com/html/?q=${encode(query)}"
-        val document = Jsoup.connect(url)
-            .userAgent(USER_AGENT)
-            .timeout(10_000)
-            .maxBodySize(1_500_000)
-            .ignoreHttpErrors(false)
-            .get()
-
+        val address = "https://html.duckduckgo.com/html/?q=" + encode(query)
+        val document = fetchDocument(address) ?: return emptyList()
         return document.select(".result").mapNotNull { result ->
             val anchor = result.selectFirst("a.result__a") ?: return@mapNotNull null
             val raw = anchor.absUrl("href").ifBlank { anchor.attr("href") }
-            val target = unwrapDuckDuckGo(raw)
-            val clean = safeUrl(target) ?: return@mapNotNull null
+            val clean = safeUrl(unwrapDuckDuckGo(raw)) ?: return@mapNotNull null
             if (isSearchHost(clean)) return@mapNotNull null
-            val snippet = result.selectFirst(".result__snippet")?.text().orEmpty()
-            SearchHit(clean, anchor.text(), snippet, "DuckDuckGo")
+            SearchHit(
+                clean,
+                anchor.text().trim(),
+                result.selectFirst(".result__snippet")?.text().orEmpty(),
+                "DuckDuckGo"
+            )
+        }.distinctBy { it.url }.take(30)
+    }
+
+    private fun searchYandex(query: String, channel: MediaChannel): List<SearchHit> {
+        val address = "https://yandex.ru/search/?text=" + encode(query)
+        val document = fetchDocument(address) ?: return emptyList()
+        return document.select("li.serp-item a[href], .Organic a[href], .serp-list a[href], a.Link[href]")
+            .mapNotNull { anchor ->
+                val raw = anchor.absUrl("href").ifBlank { anchor.attr("href") }
+                val clean = safeUrl(unwrapYandex(raw)) ?: return@mapNotNull null
+                if (isSearchHost(clean)) return@mapNotNull null
+                val title = anchor.text().trim()
+                val contextText = anchor.closest("li.serp-item, .Organic, .serp-item")?.text().orEmpty()
+                if (title.length < 5) return@mapNotNull null
+                SearchHit(clean, title.take(200), contextText.take(600), "Yandex")
+            }.distinctBy { it.url }.take(25)
+    }
+
+    private fun searchJina(query: String): List<SearchHit> {
+        val address = "https://s.jina.ai/" + encode(query)
+        val text = fetchText(address, MAX_SEARCH_CHARS) ?: return emptyList()
+        val lines = text.lines()
+        val urls = Regex("""https?://[^\s<>()]+""", RegexOption.IGNORE_CASE)
+            .findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ':', ')', ']', '"', '}') }
+            .filter { safeUrl(it) != null && !isSearchHost(it) && !it.contains("jina.ai") }
+            .distinct()
+            .take(35)
+            .toList()
+
+        return urls.map { url ->
+            val index = lines.indexOfFirst { it.contains(url) }
+            val title = if (index > 0) lines[index - 1].trim().take(200) else url
+            val snippet = if (index >= 0) lines[index].trim().take(500) else ""
+            SearchHit(url, title, snippet, "Jina Search")
         }
     }
 
@@ -338,33 +275,28 @@ class MirrorDiscovery {
         hit: SearchHit,
         channel: MediaChannel
     ): List<MirrorCandidate> = withContext(Dispatchers.IO) {
-        val direct = candidateForMediaUrl(
-            hit.url,
-            null,
-            channel,
-            hit.url,
-            "Прямая медиассылка из ${hit.engine}"
-        )
+        val directAllowed = isRelevant(hit.title + " " + hit.snippet + " " + hit.url, channel) ||
+            isKnownStreamHost(hit.url, channel)
+        val direct = if (directAllowed) {
+            candidateForMediaUrl(hit.url, null, channel, hit.engine, "Прямая медиассылка из поисковой выдачи")
+        } else null
         if (direct != null) return@withContext listOf(direct)
 
         val pageUrl = safeUrl(hit.url) ?: return@withContext emptyList()
         if (isSearchHost(pageUrl)) return@withContext emptyList()
 
-        runCatching {
-            val fetched = fetchPage(pageUrl) ?: return@runCatching emptyList()
-            val document = Jsoup.parse(fetched, pageUrl)
-            val pageContext = hit.title + " " + hit.snippet + " " +
-                document.title() + " " + document.text().take(1800)
-            if (!isRelevant(pageContext + " " + pageUrl, channel)) return@runCatching emptyList()
-            extractMediaCandidates(
-                fetched,
-                document,
-                pageUrl,
-                channel,
-                pageUrl,
-                "Медиапоток найден через ${hit.engine}; прямая страница или Reader"
-            )
-        }.getOrDefault(emptyList())
+        val fetched = fetchPage(pageUrl) ?: return@withContext emptyList()
+        val document = Jsoup.parse(fetched, pageUrl)
+        val pageContext = hit.title + " " + hit.snippet + " " +
+            document.title() + " " + document.text().take(3500) + " " + pageUrl
+        if (!isRelevant(pageContext, channel) && !isKnownStreamHost(pageUrl, channel)) {
+            return@withContext emptyList()
+        }
+        extractMediaCandidates(
+            fetched, document, pageUrl, channel,
+            hit.engine + " · " + pageUrl,
+            "Поток извлечён из публичной страницы; перед включением проверь его"
+        )
     }
 
     private suspend fun scanConfiguredFeed(
@@ -374,74 +306,64 @@ class MirrorDiscovery {
         val feedUrl = safeUrl(feed.url) ?: return@withContext emptyList()
         val page = fetchPage(feedUrl) ?: return@withContext emptyList()
         val document = Jsoup.parse(page, feedUrl)
-
         val found = linkedMapOf<String, MirrorCandidate>()
+
         extractMediaCandidates(
-            document.outerHtml(),
-            document,
-            feedUrl,
-            channel,
-            feedUrl,
-            "Прямая медиассылка из настроенной ленты"
+            page, document, feedUrl, channel, feedUrl, "Прямая медиассылка из настроенной ленты"
         ).forEach { found.putIfAbsent(it.url, it) }
 
-        val linkedHits = mutableListOf<SearchHit>()
         document.select("item, entry").forEach { item ->
-            val linkElement = item.selectFirst("link")
-            val rawLink = linkElement?.attr("href")
-                ?.takeIf { it.isNotBlank() }
-                ?: linkElement?.text().orEmpty()
-            val text = item.text()
-            if (rawLink.isNotBlank() && isRelevant(text, channel)) {
-                safeUrl(rawLink, feedUrl)?.let {
-                    linkedHits += SearchHit(it, text.take(200), text.take(600), "настроенная лента")
+            val link = item.selectFirst("link")
+            val raw = link?.attr("href")?.takeIf { it.isNotBlank() } ?: link?.text().orEmpty()
+            if (raw.isNotBlank() && isRelevant(item.text(), channel)) {
+                safeUrl(raw, feedUrl)?.let { url ->
+                    scanSearchHit(SearchHit(url, item.text().take(200), item.text().take(600), "настроенная лента"), channel)
+                        .forEach { found.putIfAbsent(it.url, it) }
                 }
             }
-        }
-        document.select("a[href]").take(40).forEach { anchor ->
-            val label = anchor.text()
-            val rawLink = anchor.absUrl("href").ifBlank { anchor.attr("href") }
-            if (rawLink.isNotBlank() && isRelevant(label, channel)) {
-                safeUrl(rawLink, feedUrl)?.let {
-                    linkedHits += SearchHit(it, label.take(200), label, "настроенная лента")
-                }
-            }
-        }
-
-        linkedHits.distinctBy { it.url }.take(5).forEach { hit ->
-            scanSearchHit(hit, channel).forEach { found.putIfAbsent(it.url, it) }
         }
         found.values.toList()
     }
 
-    private fun fetchPage(pageUrl: String): String? {
-        val direct = runCatching {
-            Jsoup.connect(pageUrl)
-                .userAgent(USER_AGENT)
-                .timeout(9_000)
-                .maxBodySize(2_000_000)
-                .followRedirects(true)
-                .ignoreHttpErrors(false)
-                .get()
-                .outerHtml()
-        }.getOrNull()
-        if (!direct.isNullOrBlank()) return direct
-
-        return runCatching {
-            Jsoup.connect("https://r.jina.ai/" + pageUrl)
-                .userAgent(USER_AGENT)
-                .timeout(18_000)
-                .maxBodySize(2_500_000)
-                .ignoreContentType(true)
-                .ignoreHttpErrors(false)
-                .get()
-                .text()
-        }.getOrNull()
+    private fun fetchPage(address: String): String? {
+        fetchText(address, MAX_PAGE_CHARS)?.let { direct ->
+            if (direct.isNotBlank()) return direct
+        }
+        // Reader is only a text fallback, never represented as a media URL or a VPN.
+        return fetchText("https://r.jina.ai/" + address, MAX_PAGE_CHARS)
     }
+
+    private fun fetchDocument(address: String, parser: Parser = Parser.htmlParser()): Document? {
+        val text = fetchText(address, MAX_SEARCH_CHARS) ?: return null
+        return runCatching { Jsoup.parse(text, address, parser) }.getOrNull()
+    }
+
+    private fun fetchText(address: String, maxChars: Int): String? = runCatching {
+        val connection = NetworkRoute.openHttpConnection(context, address) { request ->
+            request.setRequestProperty(
+                "Accept",
+                "text/html,application/xhtml+xml,application/rss+xml,application/atom+xml,application/xml,text/plain,*/*"
+            )
+        }
+        try {
+            connection.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                val output = StringBuilder()
+                val buffer = CharArray(8192)
+                while (output.length < maxChars) {
+                    val count = reader.read(buffer, 0, minOf(buffer.size, maxChars - output.length))
+                    if (count < 0) break
+                    output.append(buffer, 0, count)
+                }
+                output.toString()
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrNull()
 
     private fun extractMediaCandidates(
         html: String,
-        document: org.jsoup.nodes.Document,
+        document: Document,
         baseUrl: String,
         channel: MediaChannel,
         foundFrom: String,
@@ -455,19 +377,33 @@ class MirrorDiscovery {
             found.putIfAbsent(candidate.url, candidate)
         }
 
-        document.select("video[src], audio[src], source[src]").forEach { element ->
-            add(element.absUrl("src").ifBlank { element.attr("src") }, element.attr("type"))
+        document.select("video[src], audio[src], source[src], video source[src], audio source[src]")
+            .forEach { element ->
+                add(element.absUrl("src").ifBlank { element.attr("src") }, element.attr("type"))
+            }
+        document.select("a[href], link[href]").forEach { element ->
+            val href = element.absUrl("href").ifBlank { element.attr("href") }
+            if (hasMediaExtension(href)) add(href)
         }
 
-        val normalizedHtml = html
-            .replace("\\/", "/")
-            .replace("\\u0026", "&")
-        val mediaPattern = Regex(
+        val normalized = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        val pattern = Regex(
             """https?://[^\s"'<>\\]+?\.(?:m3u8|mpd|mp3|aac|ogg|opus|m4a)(?:\?[^\s"'<>]*)?""",
             RegexOption.IGNORE_CASE
         )
-        mediaPattern.findAll(normalizedHtml).take(MAX_MEDIA_URLS_PER_PAGE).forEach { match ->
-            add(match.value.trimEnd('.', ',', ';', ')', ']', '}'))
+        pattern.findAll(normalized).take(MAX_MEDIA_URLS_PER_PAGE).forEach {
+            add(it.value.trimEnd('.', ',', ';', ')', ']', '}', '"'))
+        }
+
+        if (found.isEmpty()) {
+            // Some sites expose only relative playlist paths in their page scripts.
+            val relativePattern = Regex(
+                """["']([^"']+?\.(?:m3u8|mpd|mp3|aac|ogg|opus|m4a)(?:\?[^"']*)?)["']""",
+                RegexOption.IGNORE_CASE
+            )
+            relativePattern.findAll(normalized).take(MAX_MEDIA_URLS_PER_PAGE).forEach {
+                add(it.groupValues[1])
+            }
         }
         return found.values.toList()
     }
@@ -481,94 +417,100 @@ class MirrorDiscovery {
     ): MirrorCandidate? {
         val url = safeUrl(rawUrl) ?: return null
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
-        val path = uri.path.orEmpty().lowercase()
-        val extension = path.substringAfterLast('.', "")
+        val extension = uri.path.orEmpty().lowercase().substringAfterLast('.', "")
         val mime = mimeType.orEmpty().lowercase()
-
         val kind = when {
             mime.startsWith("audio/") || extension in AUDIO_EXTENSIONS -> StreamKind.RADIO
-            extension in VIDEO_EXTENSIONS ||
-                mime.startsWith("video/") ||
-                mime.contains("mpegurl") ||
-                mime.contains("dash+xml") -> StreamKind.TV
+            extension in VIDEO_EXTENSIONS || mime.startsWith("video/") ||
+                mime.contains("mpegurl") || mime.contains("dash+xml") -> StreamKind.TV
             else -> return null
         }
-
         return MirrorCandidate(
             channelId = channel.id,
             url = url,
             kind = kind,
             foundFrom = foundFrom,
-            reason = "$reason. Тип: ${kind.label}; требуется проверка."
+            reason = reason + ". Тип: " + kind.label + "; проверь доступность и live."
         )
     }
 
-    private fun safeUrl(raw: String, baseUrl: String? = null): String? {
-        val value = raw.trim()
-            .replace("&amp;", "&")
-            .replace("\\/", "/")
-        if (value.isBlank()) return null
+    private fun isKnownStreamHost(address: String, channel: MediaChannel): Boolean {
+        val host = runCatching { URI(address).host.orEmpty().lowercase() }.getOrDefault("")
+        return when (channel.id) {
+            "tvrain" -> host == "wl.tvrain.tv" || host.endsWith(".tvrain.tv")
+            "radiosvoboda" -> host == "rfe-ingest.akamaized.net"
+            else -> false
+        }
+    }
 
+    private fun hasMediaExtension(address: String): Boolean {
+        val path = runCatching { URI(address).path.orEmpty().lowercase() }.getOrDefault("")
+        return path.substringAfterLast('.', "") in (AUDIO_EXTENSIONS + VIDEO_EXTENSIONS)
+    }
+
+    private fun safeUrl(raw: String, baseUrl: String? = null): String? {
+        val value = raw.trim().replace("&amp;", "&").replace("\\/", "/")
+        if (value.isBlank()) return null
         val uri = runCatching {
             if (baseUrl != null) URI(baseUrl).resolve(value) else URI(value)
         }.getOrNull() ?: return null
-
-        val scheme = uri.scheme?.lowercase()
-        val host = uri.host?.lowercase()
-        if (scheme !in setOf("http", "https") || host.isNullOrBlank() || uri.userInfo != null) return null
+        if (uri.scheme?.lowercase() !in setOf("http", "https") ||
+            uri.host.isNullOrBlank() || uri.userInfo != null) return null
+        val host = uri.host.lowercase()
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return null
         if (isPrivateIpv4(host)) return null
-
         return runCatching { uri.normalize().toASCIIString().substringBefore("#") }.getOrNull()
     }
 
     private fun isPrivateIpv4(host: String): Boolean {
         if (!host.matches(Regex("""\d{1,3}(?:\.\d{1,3}){3}"""))) return false
-        val octets = host.split('.').map { it.toIntOrNull() ?: return true }
-        if (octets.any { it !in 0..255 }) return true
-        return octets[0] == 0 ||
-            octets[0] == 10 ||
-            octets[0] == 127 ||
-            (octets[0] == 169 && octets[1] == 254) ||
-            (octets[0] == 172 && octets[1] in 16..31) ||
-            (octets[0] == 192 && octets[1] == 168) ||
-            octets[0] >= 224
+        val parts = host.split(".").map { it.toIntOrNull() ?: return true }
+        if (parts.any { it !in 0..255 }) return true
+        return parts[0] == 0 || parts[0] == 10 || parts[0] == 127 ||
+            (parts[0] == 169 && parts[1] == 254) ||
+            (parts[0] == 172 && parts[1] in 16..31) ||
+            (parts[0] == 192 && parts[1] == 168) || parts[0] >= 224
     }
 
-    private fun isSearchHost(url: String): Boolean {
-        val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return true
-        if (host == "news.google.com") return false
+    private fun isSearchHost(address: String): Boolean {
+        val host = runCatching { URI(address).host?.lowercase() }.getOrNull() ?: return true
         return listOf(
             "bing.com", "duckduckgo.com", "google.com", "yandex.ru",
             "search.brave.com", "microsoft.com", "jina.ai"
-        ).any { host == it || host.endsWith(".$it") }
+        ).any { host == it || host.endsWith("." + it) }
     }
 
-    private fun unwrapDuckDuckGo(raw: String): String {
-        return runCatching {
-            val uri = URI(raw)
-            val host = uri.host.orEmpty().lowercase()
-            if (!host.contains("duckduckgo.com")) return@runCatching raw
-            val encoded = uri.rawQuery.orEmpty()
-                .split("&")
-                .firstOrNull { it.startsWith("uddg=") }
-                ?.substringAfter("uddg=")
-                ?: return@runCatching raw
-            URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
-        }.getOrDefault(raw)
-    }
+    private fun unwrapDuckDuckGo(raw: String): String = runCatching {
+        val uri = URI(raw)
+        if (!uri.host.orEmpty().contains("duckduckgo.com")) return@runCatching raw
+        val encoded = uri.rawQuery.orEmpty().split("&")
+            .firstOrNull { it.startsWith("uddg=") }?.substringAfter("uddg=")
+            ?: return@runCatching raw
+        URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
+    }.getOrDefault(raw)
+
+    private fun unwrapYandex(raw: String): String = runCatching {
+        val uri = URI(raw)
+        if (!uri.host.orEmpty().contains("yandex.")) return@runCatching raw
+        val encoded = uri.rawQuery.orEmpty().split("&")
+            .firstOrNull { it.startsWith("url=") || it.startsWith("target=") }
+            ?.substringAfter("=") ?: return@runCatching raw
+        URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
+    }.getOrDefault(raw)
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
     private fun shortError(error: Throwable): String =
-        (error.localizedMessage ?: error.javaClass.simpleName).take(140)
+        (error.localizedMessage ?: error.javaClass.simpleName).take(160)
 
     private companion object {
-        const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 MediaReceiver/0.2"
-        const val MAX_RESULT_PAGES = 10
-        const val MAX_LIVE_CHECKS = 24
-        const val MAX_MEDIA_URLS_PER_PAGE = 40
+        const val MAX_SEARCH_CHARS = 2_500_000
+        const val MAX_PAGE_CHARS = 3_000_000
+        const val MAX_RESULT_PAGES = 22
+        const val MAX_LIVE_CHECKS = 42
+        const val MAX_MEDIA_URLS_PER_PAGE = 60
+        const val USER_AGENT = "MediaReceiver/0.4 Android"
         val AUDIO_EXTENSIONS = setOf("mp3", "aac", "ogg", "opus", "m4a")
         val VIDEO_EXTENSIONS = setOf("m3u8", "mpd")
     }

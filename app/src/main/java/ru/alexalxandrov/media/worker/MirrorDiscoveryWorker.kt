@@ -7,7 +7,6 @@ import androidx.work.WorkerParameters
 import ru.alexalxandrov.media.data.MediaDatabase
 import ru.alexalxandrov.media.network.CatalogSync
 import ru.alexalxandrov.media.network.MirrorDiscovery
-import ru.alexalxandrov.media.network.NewsLibrarySync
 
 class MirrorDiscoveryWorker(
     context: Context,
@@ -15,25 +14,14 @@ class MirrorDiscoveryWorker(
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val database = MediaDatabase(applicationContext)
-        val discovery = MirrorDiscovery()
+        val discovery = MirrorDiscovery(applicationContext)
         return try {
             CatalogSync.update(database)
             val channels = database.allChannels()
             val feeds = database.allFeeds()
             var added = 0
-            var savedArticles = 0
 
             channels.forEach { channel ->
-                val contentReport = NewsLibrarySync.syncChannel(channel)
-                database.saveCachedArticles(contentReport.articles)
-                savedArticles += contentReport.articles.size
-                Log.i(
-                    TAG,
-                    "Text sync " + channel.id + ": articles=" + contentReport.articles.size +
-                        ", feeds=" + contentReport.feedsChecked +
-                        ", pages=" + contentReport.pagesRead +
-                        ", reader=" + contentReport.usedReaderProxy
-                )
                 val report = discovery.scanChannel(
                     channel,
                     feeds.filter { it.enabled && it.channelId == channel.id }
@@ -50,8 +38,7 @@ class MirrorDiscoveryWorker(
                 )
             }
 
-            Log.i(TAG, "Background discovery completed; new candidates=" + added +
-                ", cached articles=" + savedArticles)
+            Log.i(TAG, "Background discovery completed; new candidates=" + added)
             Result.success()
         } catch (error: Exception) {
             Log.e(TAG, "Background mirror discovery failed", error)

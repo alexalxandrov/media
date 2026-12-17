@@ -190,7 +190,7 @@ object LiveTranscriber {
                 for (url in urls) {
                     try {
                         archive.delete()
-                        downloadArchive(url, archive)
+                        downloadArchive(appContext, url, archive)
                         downloaded = true
                         break
                     } catch (error: Throwable) {
@@ -243,14 +243,8 @@ object LiveTranscriber {
         }
     }
 
-    private fun downloadArchive(url: String, destination: File) {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", "MediaReceiver/0.2 Android")
-        }
+    private fun downloadArchive(context: Context, url: String, destination: File) {
+        val connection = NetworkRoute.openHttpConnection(context, url)
 
         try {
             val code = connection.responseCode
