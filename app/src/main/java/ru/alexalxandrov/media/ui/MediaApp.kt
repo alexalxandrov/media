@@ -1,5 +1,7 @@
 package ru.alexalxandrov.media.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,6 +37,44 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    val exportSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            vm.exportSourcesJson { json ->
+                val saved = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                        it.write(json)
+                    } ?: throw IllegalStateException("Не удалось открыть файл для записи")
+                }
+                scope.launch {
+                    snackbar.showSnackbar(
+                        if (saved.isSuccess) "Каталог источников экспортирован"
+                        else "Ошибка экспорта: ${saved.exceptionOrNull()?.localizedMessage}"
+                    )
+                }
+            }
+        }
+    }
+
+    val importSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val content = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: throw IllegalStateException("Не удалось прочитать файл")
+            }
+            if (content.isSuccess) {
+                vm.importSourcesJson(content.getOrThrow())
+            } else {
+                scope.launch {
+                    snackbar.showSnackbar("Ошибка чтения: ${content.exceptionOrNull()?.localizedMessage}")
+                }
+            }
+        }
+    }
 
     var tab by remember { mutableStateOf(AppTab.LIVE) }
     var selectedChannel by remember { mutableStateOf<MediaChannel?>(null) }
@@ -189,6 +229,8 @@ fun MediaApp(vm: MediaViewModel = viewModel()) {
                         onAddFeed = { showAddFeed = true },
                         onDeleteFeed = vm::deleteFeed,
                         onToggleFeed = vm::toggleFeed,
+                        onExportSources = { exportSourcesLauncher.launch("media-sources.json") },
+                        onImportSources = { importSourcesLauncher.launch(arrayOf("application/json", "text/json")) },
                         onScan = { vm.scanMirrors() },
                         onProbeAll = { vm.probeAll() },
                         onCatalogUpdate = vm::updateCatalog
@@ -454,6 +496,8 @@ private fun SettingsScreen(
     onAddFeed: () -> Unit,
     onDeleteFeed: (DiscoveryFeed) -> Unit,
     onToggleFeed: (DiscoveryFeed, Boolean) -> Unit,
+    onExportSources: () -> Unit,
+    onImportSources: () -> Unit,
     onScan: () -> Unit,
     onProbeAll: () -> Unit,
     onCatalogUpdate: () -> Unit
@@ -472,6 +516,23 @@ private fun SettingsScreen(
             Spacer(Modifier.width(8.dp))
             Text("Обновить общий каталог зеркал")
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onExportSources, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.FileUpload, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Экспорт JSON")
+            }
+            OutlinedButton(onClick = onImportSources, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.FileDownload, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Импорт JSON")
+            }
+        }
+        Text(
+            "Импортированные источники добавляются выключенными. Сначала проверь адрес, затем включи его.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Ленты обнаружения", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))

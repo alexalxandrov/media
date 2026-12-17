@@ -8,6 +8,7 @@
 - Local SQLite catalogue with separate records for broadcasters, stream sources, discovery feeds and mirror candidates.
 - Per-broadcaster source manager: add, edit, remove, enable/disable, inspect status and change priority (buttons or long-press drag).
 - Discovery feeds can be enabled, disabled and removed independently.
+- Mirror lists can be exported to and imported from JSON; imported entries start disabled until checked.
 - Source types are independent: TV, radio and text/subtitles.
 - HTTP(S) probe with response code, MIME type, latency and protected/offline states.
 - Mirror discovery from user-configured RSS, Atom and HTML feeds.
@@ -23,7 +24,7 @@
 1. The built-in broadcaster directory contains metadata, not verified playable stream URLs. Add stream URLs that the broadcaster publishes or that you are otherwise authorized to use.
 2. Mirror discovery is deliberately source-driven: add a trusted RSS/Atom/HTML discovery feed for each broadcaster. Search results are suggestions, not proof that a mirror is genuine. Every candidate requires review and a connectivity check.
 3. VPN/Tor is not embedded or silently enabled. Android routes traffic through a user-enabled system VPN. The app does not bypass Android's VPN consent flow.
-4. Text mode currently consumes subtitle/transcript URLs such as WebVTT or SRT. It does **not yet** perform local Whisper transcription directly from arbitrary ExoPlayer audio. That requires a separate speech-recognition engine and model integration.
+4. Text mode currently consumes subtitle/transcript URLs such as WebVTT or SRT, incrementally appending new captions in a typewriter-style view. It does **not yet** perform local Whisper transcription directly from arbitrary ExoPlayer audio. That requires a separate speech-recognition engine and model integration.
 5. The source checker reports HTTP reachability. A successful HTTP response does not guarantee that a stream is playable or that the publisher permits its use.
 
 ## Build

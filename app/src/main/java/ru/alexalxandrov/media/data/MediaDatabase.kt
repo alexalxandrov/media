@@ -172,6 +172,12 @@ class MediaDatabase(context: Context) :
     @Synchronized
     fun acceptCandidate(id: String) {
         val candidate = allCandidates().firstOrNull { it.id == id } ?: return
+        if (sources(candidate.channelId).any {
+                it.url == candidate.url && it.kind == candidate.kind
+            }) {
+            writableDatabase.delete("candidates", "id=?", arrayOf(id))
+            return
+        }
         val nextPriority = (sources(candidate.channelId).maxOfOrNull { it.priority } ?: 0) + 1
         saveSource(
             StreamSource(

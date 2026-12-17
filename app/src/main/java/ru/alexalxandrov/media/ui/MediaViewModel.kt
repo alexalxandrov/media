@@ -11,9 +11,14 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.ExistingWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
 import ru.alexalxandrov.media.data.DiscoveryFeed
 import ru.alexalxandrov.media.data.MediaChannel
 import ru.alexalxandrov.media.data.MediaRepository
@@ -219,6 +224,104 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = false
             _message.value = result.error
                 ?: "Общий каталог v${result.version}: новых кандидатов ${result.addedCandidates}"
+            refresh()
+        }
+    }
+
+    fun exportSourcesJson(onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            val json = withContext(Dispatchers.IO) {
+                val items = JSONArray()
+                database.sources().forEach { source ->
+                    items.put(
+                        JSONObject()
+                            .put("channelId", source.channelId)
+                            .put("label", source.label)
+                            .put("url", source.url)
+                            .put("kind", source.kind.name)
+                            .put("priority", source.priority)
+                    )
+                }
+                JSONObject()
+                    .put("schemaVersion", 1)
+                    .put("generatedAt", System.currentTimeMillis())
+                    .put("sources", items)
+                    .toString(2)
+            }
+            onReady(json)
+        }
+    }
+
+    fun importSourcesJson(raw: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val root = JSONObject(raw)
+                    require(root.optInt("schemaVersion", -1) == 1) {
+                        "Неподдерживаемая схема файла"
+                    }
+                    val items = root.optJSONArray("sources")
+                        ?: throw IllegalArgumentException("В файле нет массива sources")
+                    val channelIds = database.allChannels().map { it.id }.toSet()
+                    var added = 0
+                    var skipped = 0
+
+                    for (index in 0 until items.length()) {
+                        val item = items.optJSONObject(index)
+                        if (item == null) {
+                            skipped++
+                            continue
+                        }
+
+                        val channelId = item.optString("channelId")
+                        val label = item.optString("label", "Импортированный источник")
+                            .ifBlank { "Импортированный источник" }
+                        val address = item.optString("url")
+                        val kind = StreamKind.entries.firstOrNull {
+                            it.name == item.optString("kind")
+                        }
+                        val uri = runCatching { URI(address) }.getOrNull()
+
+                        if (
+                            channelId !in channelIds ||
+                            kind == null ||
+                            uri == null ||
+                            uri.scheme !in setOf("http", "https") ||
+                            uri.host.isNullOrBlank() ||
+                            uri.userInfo != null
+                        ) {
+                            skipped++
+                            continue
+                        }
+
+                        val existing = database.sources(channelId)
+                        if (existing.any { it.url == address && it.kind == kind }) {
+                            skipped++
+                            continue
+                        }
+
+                        val priority = (existing.maxOfOrNull { it.priority } ?: 0) + 1
+                        database.saveSource(
+                            StreamSource(
+                                channelId = channelId,
+                                label = label,
+                                url = address,
+                                kind = kind,
+                                priority = priority,
+                                enabled = false,
+                                origin = SourceOrigin.MANUAL
+                            )
+                        )
+                        added++
+                    }
+                    "Импорт завершён: добавлено $added, пропущено $skipped. Новые источники выключены до проверки."
+                } catch (error: Exception) {
+                    "Не удалось импортировать каталог: ${error.localizedMessage ?: "ошибка формата"}"
+                }
+            }
+            _busy.value = false
+            _message.value = result
             refresh()
         }
     }
