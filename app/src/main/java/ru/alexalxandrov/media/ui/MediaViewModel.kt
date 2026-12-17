@@ -201,19 +201,48 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
     fun scanMirrors(channelId: String? = null) {
         viewModelScope.launch {
             _busy.value = true
-            val finder = MirrorDiscovery()
-            val channelMap = repository.channels().associateBy { it.id }
-            val feedsToScan = repository.feeds().filter { it.enabled && (channelId == null || it.channelId == channelId) }
-            var found = 0
-            feedsToScan.forEach { feed ->
-                val channel = channelMap[feed.channelId] ?: return@forEach
-                finder.scan(feed, channel).forEach { candidate ->
-                    if (database.addCandidate(candidate)) found++
+            try {
+                val channelsToScan = repository.channels().filter {
+                    channelId == null || it.id == channelId
                 }
+                val configuredFeeds = repository.feeds()
+                val finder = MirrorDiscovery()
+                var added = 0
+                var requests = 0
+                var pages = 0
+                var feedsScanned = 0
+                val errors = mutableListOf<String>()
+
+                for (channel in channelsToScan) {
+                    val report = finder.scanChannel(
+                        channel,
+                        configuredFeeds.filter { it.enabled && it.channelId == channel.id }
+                    )
+                    requests += report.searchRequests
+                    pages += report.resultPagesVisited
+                    feedsScanned += report.feedsScanned
+                    errors += report.errors
+                    added += withContext(Dispatchers.IO) {
+                        report.candidates.count { database.addCandidate(it) }
+                    }
+                }
+
+                _message.value = buildString {
+                    append("Поиск завершён: новых кандидатов $added; поисковых запросов $requests; страниц проверено $pages; лент $feedsScanned.")
+                    if (added == 0 && errors.isEmpty()) {
+                        append(" Прямые HLS/DASH/аудиоссылки не обнаружены.")
+                    }
+                    if (errors.isNotEmpty()) {
+                        append(" Ошибки: ")
+                        append(errors.take(2).joinToString("; "))
+                    }
+                }
+            } catch (error: Exception) {
+                _message.value = "Ошибка поиска зеркал: " + (error.localizedMessage ?: error.javaClass.simpleName)
+            } finally {
+                _busy.value = false
+                refresh()
             }
-            _busy.value = false
-            _message.value = "Поиск завершён. Новых кандидатов: $found"
-            refresh()
         }
     }
 

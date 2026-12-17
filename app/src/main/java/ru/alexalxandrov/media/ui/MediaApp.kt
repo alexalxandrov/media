@@ -465,7 +465,7 @@ private fun CandidatesScreen(
         Text("Кандидаты не активируются автоматически. Проверь адрес и подтверди добавление.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
         if (candidates.isEmpty()) {
-            Text("Новых кандидатов пока нет. Добавь RSS/HTML-ленту поиска в настройках и запусти сканирование.")
+            Text("Пока нет прямых ссылок на поток. Запусти поиск в Настройках: приложение проверяет публичную выдачу и добавленные ленты.")
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(candidates, key = { it.id }) { candidate ->
@@ -537,7 +537,7 @@ private fun SettingsScreen(
             Text("Ленты обнаружения", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = onAddFeed) { Icon(Icons.Default.Add, contentDescription = "Добавить ленту") }
         }
-        Text("Укажи RSS, Atom или HTML-страницу поиска. Сканер извлекает только HTTP(S)-ссылки, связанные с выбранным вещателем. Новые адреса попадают в очередь кандидатов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Встроенный поиск использует публичные выдачи Bing и DuckDuckGo. Дополнительно можно добавить RSS/Atom/HTML-ленту. В кандидаты попадают прямые медиассылки HLS, DASH и аудио; каждый адрес нужно проверить вручную.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(feeds, key = { it.id }) { feed ->
@@ -557,7 +557,7 @@ private fun SettingsScreen(
             }
         }
         if (feeds.isEmpty()) {
-            Text("Ленты не настроены. Автоматический поиск начнётся после добавления первой ленты.", style = MaterialTheme.typography.bodyMedium)
+            Text("Дополнительные ленты не добавлены. Встроенный поиск работает и без них.", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

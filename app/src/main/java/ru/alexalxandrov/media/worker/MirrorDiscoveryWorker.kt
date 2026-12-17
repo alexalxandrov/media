@@ -1,6 +1,7 @@
 package ru.alexalxandrov.media.worker
 
 import android.content.Context
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import ru.alexalxandrov.media.data.MediaDatabase
@@ -16,13 +17,36 @@ class MirrorDiscoveryWorker(
         val discovery = MirrorDiscovery()
         return try {
             CatalogSync.update(database)
-            database.allFeeds().filter { it.enabled }.forEach { feed ->
-                val channel = database.channel(feed.channelId) ?: return@forEach
-                discovery.scan(feed, channel).forEach { candidate -> database.addCandidate(candidate) }
+            val channels = database.allChannels()
+            val feeds = database.allFeeds()
+            var added = 0
+
+            channels.forEach { channel ->
+                val report = discovery.scanChannel(
+                    channel,
+                    feeds.filter { it.enabled && it.channelId == channel.id }
+                )
+                report.candidates.forEach { candidate ->
+                    if (database.addCandidate(candidate)) added++
+                }
+                Log.i(
+                    TAG,
+                    "Scan " + channel.id + ": requests=" + report.searchRequests +
+                        ", pages=" + report.resultPagesVisited +
+                        ", candidates=" + report.candidates.size +
+                        ", errors=" + report.errors.size
+                )
             }
+
+            Log.i(TAG, "Background discovery completed; new candidates=" + added)
             Result.success()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.e(TAG, "Background mirror discovery failed", error)
             Result.retry()
         }
+    }
+
+    private companion object {
+        const val TAG = "MediaDiscovery"
     }
 }
