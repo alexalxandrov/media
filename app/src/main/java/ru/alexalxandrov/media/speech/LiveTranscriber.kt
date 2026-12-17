@@ -102,6 +102,7 @@ object LiveTranscriber {
             }
 
             requested = true
+            currentModelPath = modelDirectory(appContext).absolutePath
             if (!isModelInstalled(appContext)) {
                 mutableState.value = mutableState.value.copy(
                     status = TranscriptionStatus.NEEDS_MODEL,
@@ -128,6 +129,8 @@ object LiveTranscriber {
             }
         }
     }
+
+    fun hasRussianModel(context: Context): Boolean = isModelInstalled(context.applicationContext)
 
     fun stop() {
         requested = false
@@ -218,6 +221,7 @@ object LiveTranscriber {
                     require(isModelInstalled(appContext)) {
                         "Распакованная модель не прошла проверку"
                     }
+                    currentModelPath = target.absolutePath
                 } finally {
                     archive.delete()
                     deleteRecursively(staging)
