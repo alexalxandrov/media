@@ -363,7 +363,7 @@ object LiveTranscriber {
                 }
             }
 
-            val tail = recognizer.finalResult()
+            val tail = recognizer.finalResult
             val tailText = parseText(tail)
             if (tailText.isNotBlank()) appendFinal(tailText)
         } catch (error: InterruptedException) {
