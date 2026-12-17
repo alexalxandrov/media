@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.ExistingWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,9 +52,18 @@ class MediaViewModel(application: Application) : AndroidViewModel(application) {
         val request = PeriodicWorkRequestBuilder<MirrorDiscoveryWorker>(12, TimeUnit.HOURS)
             .setConstraints(constraints)
             .build()
-        WorkManager.getInstance(application).enqueueUniquePeriodicWork(
-            "mirror-discovery", ExistingPeriodicWorkPolicy.KEEP, request
-        )
+        WorkManager.getInstance(application).apply {
+            enqueueUniqueWork(
+                "mirror-discovery-initial",
+                ExistingWorkPolicy.KEEP,
+                OneTimeWorkRequestBuilder<MirrorDiscoveryWorker>()
+                    .setConstraints(constraints)
+                    .build()
+            )
+            enqueueUniquePeriodicWork(
+                "mirror-discovery", ExistingPeriodicWorkPolicy.KEEP, request
+            )
+        }
     }
 
     fun refresh() {
