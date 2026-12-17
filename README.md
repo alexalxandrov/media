@@ -32,7 +32,7 @@ Requirements:
 
 - JDK 17
 - Android SDK Platform 36
-- Gradle 8.13
+- Gradle 8.14
 - Android Gradle Plugin 8.13.2
 - Kotlin 2.2.21
 
